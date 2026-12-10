@@ -1,0 +1,170 @@
+const MENU_ID = 'copy-current-source-path'
+const HOST_PATTERNS = ['http://localhost/*', 'http://127.0.0.1/*']
+
+let offscreenCreation
+
+async function readPageSourcePath(tabId, pageUrl) {
+  try {
+    const [{ result } = {}] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      args: [pageUrl],
+      func: (clickedUrl) => {
+        if (location.href !== clickedUrl) return null
+
+        const app = document.querySelector('#app')?.__vue_app__
+        const router = app?.config.globalProperties.$router
+        const route = router?.currentRoute.value.matched.at(-1)
+        return route?.components?.default?.__file ?? null
+      },
+    })
+
+    if (typeof result !== 'string') return null
+
+    const sourcePath = result.replaceAll('\\', '/').replace(/^\.\//, '')
+    if (!/^src\/[^\r\n\0]+\.vue$/.test(sourcePath)) return null
+
+    const segments = sourcePath.split('/')
+    return segments.some((segment) => !segment || segment === '.' || segment === '..')
+      ? null
+      : sourcePath
+  } catch (error) {
+    console.debug('Could not read the Vue source path from the page.', error)
+    return null
+  }
+}
+
+async function showCopyFailure(tabId, message) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'ISOLATED',
+      args: [message],
+      func: (text) => {
+        const id = 'copy-source-path-extension-error'
+        document.getElementById(id)?.remove()
+
+        const notice = document.createElement('div')
+        notice.id = id
+        notice.setAttribute('role', 'alert')
+        notice.textContent = text
+        Object.assign(notice.style, {
+          position: 'fixed',
+          right: '16px',
+          bottom: '16px',
+          zIndex: '2147483647',
+          maxWidth: 'calc(100vw - 64px)',
+          padding: '12px 16px',
+          borderRadius: '8px',
+          background: '#8a241e',
+          color: '#fff',
+          font: '14px/1.5 system-ui, sans-serif',
+          pointerEvents: 'none',
+        })
+        document.documentElement.appendChild(notice)
+        setTimeout(() => notice.remove(), 4000)
+      },
+    })
+  } catch (error) {
+    console.error(message, error)
+  }
+}
+
+function createContextMenu() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: MENU_ID,
+      title: '复制当前页面源码路径',
+      contexts: ['all'],
+      documentUrlPatterns: HOST_PATTERNS,
+    })
+  })
+}
+
+async function ensureOffscreenDocument() {
+  const offscreenUrl = chrome.runtime.getURL('offscreen.html')
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: ['OFFSCREEN_DOCUMENT'],
+    documentUrls: [offscreenUrl],
+  })
+
+  if (contexts.length > 0) return
+
+  if (!offscreenCreation) {
+    offscreenCreation = chrome.offscreen
+      .createDocument({
+        url: 'offscreen.html',
+        reasons: ['CLIPBOARD'],
+        justification: 'Copy source paths and selected network data to the clipboard.',
+      })
+      .finally(() => {
+        offscreenCreation = undefined
+      })
+  }
+
+  await offscreenCreation
+}
+
+async function copyText(text) {
+  await ensureOffscreenDocument()
+  const result = await chrome.runtime.sendMessage({
+    target: 'offscreen',
+    type: 'copy-to-clipboard',
+    text,
+  })
+  if (!result?.ok) throw new Error(result?.error || 'Could not write to the clipboard.')
+}
+
+async function readNetworkSnapshot(sender, message) {
+  const [{ result } = {}] = await chrome.scripting.executeScript({
+    target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
+    world: 'MAIN',
+    func: (selectedId, revision) => (
+      globalThis[Symbol.for('copy-source-path-extension.network')]?.(selectedId, revision)
+    ),
+    args: [message.selectedId, message.revision],
+  })
+  if (!result) throw new Error('Network capture is unavailable.')
+  return result
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.target !== 'network-panel' || sender.frameId !== 0 ||
+      sender.tab?.id === undefined || !sender.documentId ||
+      !/^http:\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/.test(sender.url ?? '')) return false
+
+  let operation
+  if (message.type === 'snapshot' &&
+      (message.selectedId === null || Number.isSafeInteger(message.selectedId)) &&
+      (message.revision === null || Number.isSafeInteger(message.revision))) {
+    operation = readNetworkSnapshot(sender, message)
+  } else if (message.type === 'copy' && typeof message.text === 'string' &&
+             message.text.length <= 2 * 1024 * 1024) {
+    operation = copyText(message.text)
+  } else {
+    return false
+  }
+
+  operation.then((data) => sendResponse({ ok: true, data }), () => sendResponse({ ok: false }))
+  return true
+})
+
+chrome.runtime.onInstalled.addListener(createContextMenu)
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== MENU_ID || tab?.id === undefined) return
+
+  const pageUrl = info.pageUrl || tab.url
+  const sourcePath = pageUrl && await readPageSourcePath(tab.id, pageUrl)
+  if (!sourcePath) {
+    await showCopyFailure(tab.id, '复制失败，无法读取当前页面的 Vue 源码路径')
+    return
+  }
+
+  try {
+    await copyText(sourcePath)
+  } catch (error) {
+    console.error('Could not copy the current source path.', error)
+    await showCopyFailure(tab.id, '复制失败，无法写入剪贴板')
+  }
+})

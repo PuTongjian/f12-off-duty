@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "复制当前页面源码路径",
+  "version": "1.1.0",
+  "description": "在本地开发页面复制 Vue 源文件路径，并查看 Fetch/XHR 请求和响应数据。",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "offscreen",
+    "clipboardWrite",
+    "scripting"
+  ],
+  "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["network-capture.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["network-panel-style.js", "network-panel.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  }
+}
