@@ -4,11 +4,13 @@
 
   const ENTRY_LIMIT = 50
   const BODY_LIMIT = 128 * 1024
+  const URL_LIMIT = 4096
   const entries = new Map()
   const encoder = new TextEncoder()
   const clone = globalThis.structuredClone
   let nextId = 0
   let revision = 0
+  let rules = { include: [], ignore: [] }
 
   Object.defineProperty(globalThis, snapshotKey, {
     value(selectedId, knownRevision) {
@@ -23,10 +25,39 @@
     },
   })
 
+  function matches(rule, url) {
+    const value = rule.startsWith('/') ? url.pathname : url.href
+    return rule.endsWith('*') ? value.startsWith(rule.slice(0, -1)) : value === rule
+  }
+
+  function shouldCapture(url) {
+    return !rules.ignore.some((rule) => matches(rule, url)) &&
+      (rules.include.length === 0 || rules.include.some((rule) => matches(rule, url)))
+  }
+
+  Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-rules'), {
+    value(settings) {
+      const isRuleList = (list) => Array.isArray(list) && list.every((rule) => typeof rule === 'string')
+      if (!isRuleList(settings?.include) || !isRuleList(settings?.ignore)) return false
+      rules = settings
+      for (const [id, entry] of entries) {
+        try {
+          if (shouldCapture(new URL(entry.url))) continue
+          entries.delete(id)
+          revision++
+        } catch {
+          // A truncated URL may no longer be parseable.
+        }
+      }
+      return true
+    },
+  })
+
   function start(kind, method, url) {
+    if (!shouldCapture(url)) return
     const id = ++nextId
     entries.set(id, {
-      id, kind, method, url: url.slice(0, 4096), status: null,
+      id, kind, method, url: url.href.slice(0, URL_LIMIT), status: null,
       request: 'pending',
       response: 'pending',
     })
@@ -130,9 +161,9 @@
     try {
       const request = input instanceof Request ? input : null
       const method = String(init?.method ?? request?.method ?? 'GET').toUpperCase()
-      const url = new URL(request?.url ?? input, document.baseURI).href
+      const url = new URL(request?.url ?? input, document.baseURI)
       id = start('fetch', method, url)
-      recordBody(id, 'request', () => readFetchRequest(request, init, method, id))
+      if (id !== undefined) recordBody(id, 'request', () => readFetchRequest(request, init, method, id))
     } catch {
       // Leave native fetch responsible for processing invalid arguments.
     }
@@ -166,7 +197,7 @@
     try {
       xhrRequests.set(this, {
         method: String(method).toUpperCase(),
-        url: new URL(url, document.baseURI).href,
+        url: new URL(url, document.baseURI),
       })
     } catch {
       xhrRequests.delete(this)
@@ -181,6 +212,7 @@
 
     const { method, url } = request
     const id = start('xhr', method, url)
+    if (id === undefined) return originalSend.apply(this, arguments)
     recordBody(id, 'request', () => (
       method === 'GET' || method === 'HEAD' ? 'none' : readRequestValue(body, id)
     ))

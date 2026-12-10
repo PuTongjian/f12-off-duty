@@ -1,3 +1,5 @@
+import { readNetworkRules } from './network-rules.js'
+
 const MENU_ID = 'copy-current-source-path'
 const HOST_PATTERNS = ['http://localhost/*', 'http://127.0.0.1/*']
 
@@ -128,6 +130,17 @@ async function readNetworkSnapshot(sender, message) {
   return result
 }
 
+async function applyNetworkRules(sender) {
+  const rules = await readNetworkRules()
+  const [{ result } = {}] = await chrome.scripting.executeScript({
+    target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
+    world: 'MAIN',
+    func: (rules) => globalThis[Symbol.for('copy-source-path-extension.network-rules')]?.(rules),
+    args: [rules],
+  })
+  if (!result) throw new Error('Network capture is unavailable.')
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'network-panel' || sender.frameId !== 0 ||
       sender.tab?.id === undefined || !sender.documentId ||
@@ -141,6 +154,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message.type === 'copy' && typeof message.text === 'string' &&
              message.text.length <= 2 * 1024 * 1024) {
     operation = copyText(message.text)
+  } else if (message.type === 'apply-rules') {
+    operation = applyNetworkRules(sender)
+  } else if (message.type === 'open-options') {
+    operation = chrome.runtime.openOptionsPage()
   } else {
     return false
   }

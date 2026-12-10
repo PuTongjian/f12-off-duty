@@ -32,8 +32,9 @@
   const title = element('h2', '', '网络请求')
   title.id = 'request-title'
   const count = element('span', 'count')
+  const rules = button('', '规则设置')
   const close = button('close', '关闭')
-  heading.append(title, count, close)
+  heading.append(title, count, rules, close)
 
   const message = element('p', 'message')
   message.setAttribute('role', 'status')
@@ -198,6 +199,8 @@
     const current = generation
     pendingRead = true
     try {
+      if (!(await networkRulesReady) && !(await syncNetworkRules())) throw new Error()
+      if (current !== generation) return
       const result = await chrome.runtime.sendMessage({
         target: 'network-panel', type: 'snapshot', selectedId, revision,
       })
@@ -255,6 +258,17 @@
 
   launcher.onclick = () => toggle(panel.hidden)
   close.onclick = () => toggle(false)
+  rules.onclick = async () => {
+    const current = generation
+    try {
+      const result = await chrome.runtime.sendMessage({ target: 'network-panel', type: 'open-options' })
+      if (result?.ok) return
+    } catch {}
+    if (current === generation) {
+      revision = null
+      setMessage('暂时无法打开规则设置，请重试。')
+    }
+  }
   shadow.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !panel.hidden) {
       event.stopPropagation()
