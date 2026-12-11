@@ -1,3 +1,6 @@
+import { networkPanelStyles } from './network-panel-style.ts'
+import type { CapturedBody, NetworkSnapshot, RequestEntry, RequestRow } from './network-types.ts'
+
 (() => {
   const host = document.createElement('div')
   const shadow = host.attachShadow({ mode: 'closed' })
@@ -5,14 +8,14 @@
   sheet.replaceSync(networkPanelStyles)
   shadow.adoptedStyleSheets = [sheet]
 
-  function element(tag, className, text) {
+  function element<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, className?: string, text?: string) {
     const node = document.createElement(tag)
     if (className) node.className = className
     if (text !== undefined) node.textContent = text
     return node
   }
 
-  function button(className, label) {
+  function button(className: string, label?: string) {
     const node = element('button', className, label)
     node.type = 'button'
     return node
@@ -58,7 +61,7 @@
   feedback.setAttribute('role', 'status')
   detailBar.append(requestTitle, copyBoth, feedback)
 
-  function payloadSection(title) {
+  function payloadSection(title: string) {
     const section = element('section', 'payload')
     const header = element('div', 'payload-heading')
     const copy = button('')
@@ -82,21 +85,21 @@
     unsupported: '此正文类型仅记录请求信息',
   }
 
-  let selectedId = null
-  let revision = null
+  let selectedId: number | null = null
+  let revision: number | null = null
   let selectedSignature = ''
   let listSignature = ''
   let pendingRead = false
-  let readTimer
+  let readTimer: number | undefined
   let generation = 0
 
-  function setMessage(text) {
+  function setMessage(text: string) {
     message.hidden = !text
     message.textContent = text
     workspace.hidden = Boolean(text)
   }
 
-  function jsonOrText(body) {
+  function jsonOrText(body: CapturedBody): unknown {
     if (typeof body !== 'object' || body.truncated) return null
     try {
       return JSON.parse(body.text)
@@ -105,7 +108,7 @@
     }
   }
 
-  function renderBody(section, body, label, value) {
+  function renderBody(section: ReturnType<typeof payloadSection>, body: CapturedBody, label: string, value: string | undefined) {
     const available = typeof body === 'object'
     section.body.classList.toggle('muted', !available)
     section.body.textContent = available ? body.text || '（空）' : bodyMessages[body] ?? '正文不可用'
@@ -115,7 +118,7 @@
     section.notice.hidden = !available || !body.truncated
   }
 
-  function renderSelection(row) {
+  function renderSelection(row: RequestEntry) {
     const signature = JSON.stringify(row)
     if (signature === selectedSignature) return
     selectedSignature = signature
@@ -125,34 +128,37 @@
     feedback.textContent = ''
     const { request, response } = row
     const decoded = jsonOrText(response)
-    const hasData = decoded !== null && typeof decoded === 'object' && Object.hasOwn(decoded, 'data')
+    const hasData = decoded !== null && typeof decoded === 'object' && 'data' in decoded && Object.hasOwn(decoded, 'data')
     const data = hasData ? decoded.data : decoded
-    const responseText = hasData ? (typeof data === 'string' ? data : JSON.stringify(data, null, 2)) : response?.text
-    renderBody(requestBody, request, request?.truncated ? '复制截断请求体' : '复制请求体', request?.text)
+    const requestText = typeof request === 'object' ? request.text : undefined
+    const requestTruncated = typeof request === 'object' && request.truncated
+    const responseTruncated = typeof response === 'object' && response.truncated
+    const responseText = hasData ? (typeof data === 'string' ? data : JSON.stringify(data, null, 2)) : typeof response === 'object' ? response.text : undefined
+    renderBody(requestBody, request, requestTruncated ? '复制截断请求体' : '复制请求体', requestText)
     renderBody(responseBody, response,
-      hasData ? '复制响应 data' : response?.truncated ? '复制截断响应体' : '复制响应体', responseText)
-    const complete = (body) => body === 'none' || (typeof body === 'object' && !body.truncated)
+      hasData ? '复制响应 data' : responseTruncated ? '复制截断响应体' : '复制响应体', responseText)
+    const complete = (body: CapturedBody) => body === 'none' || (typeof body === 'object' && !body.truncated)
     copyBoth.disabled = !(complete(request) && complete(response)) || (request === 'none' && response === 'none')
     copyBoth.onclick = copyBoth.disabled ? null : () => copy(JSON.stringify({
       requestBody: jsonOrText(request), responseData: data,
     }, null, 2))
   }
 
-  function renderList(rows, selected) {
+  function renderList(rows: RequestRow[], selected: number | null) {
     const signature = JSON.stringify([rows, selected])
     if (signature === listSignature) return
     listSignature = signature
-    const focusedId = shadow.activeElement?.dataset.id
+    const focusedId = shadow.activeElement?.getAttribute('data-id')
     const scrollTop = list.scrollTop
-    let focusedButton
+    let focusedButton: HTMLButtonElement | undefined
     const items = rows.map((row) => {
       const item = button('request')
-      item.dataset.id = row.id
+      item.dataset.id = String(row.id)
       item.setAttribute('aria-current', String(row.id === selected))
       item.title = row.url
       const meta = element('span', 'request-meta')
-      const status = element('span', 'status', row.status === null ? '等待中' : row.status || '失败')
-      status.dataset.error = String(row.status === 0 || row.status >= 400)
+      const status = element('span', 'status', row.status === null ? '等待中' : row.status === 0 ? '失败' : String(row.status))
+      status.dataset.error = String(row.status !== null && (row.status === 0 || row.status >= 400))
       meta.append(element('strong', '', row.method + ' / ' + row.kind), status)
       let path = row.url
       try {
@@ -181,7 +187,7 @@
     list.scrollTop = scrollTop
   }
 
-  async function copy(text) {
+  async function copy(text: string) {
     const current = generation
     let copied = false
     try {
@@ -199,14 +205,14 @@
     const current = generation
     pendingRead = true
     try {
-      if (!(await networkRulesReady) && !(await syncNetworkRules())) throw new Error()
+      if (!(await fodNetworkRules.ready) && !(await fodNetworkRules.sync())) throw new Error()
       if (current !== generation) return
       const result = await chrome.runtime.sendMessage({
         target: 'network-panel', type: 'snapshot', selectedId, revision,
       })
       if (current !== generation) return
       if (!result?.ok) throw new Error()
-      const snapshot = result.data
+      const snapshot: NetworkSnapshot = result.data
       if (!snapshot.rows) return
       revision = snapshot.revision
       count.textContent = snapshot.rows.length + ' / 50'
@@ -225,11 +231,11 @@
       }
     } finally {
       pendingRead = false
-      if (!panel.hidden) readTimer = setTimeout(refresh, current === generation ? 500 : 0)
+      if (!panel.hidden) readTimer = window.setTimeout(refresh, current === generation ? 500 : 0)
     }
   }
 
-  function toggle(open) {
+  function toggle(open: boolean) {
     generation++
     panel.hidden = !open
     launcher.setAttribute('aria-expanded', String(open))
@@ -270,7 +276,7 @@
     }
   }
   shadow.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !panel.hidden) {
+    if (event instanceof KeyboardEvent && event.key === 'Escape' && !panel.hidden) {
       event.stopPropagation()
       toggle(false)
     }

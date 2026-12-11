@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
+import type { NetworkSnapshot } from '../src/network-types.ts'
+import { bundle } from './bundle.ts'
 
 test('capture keeps 50 starts, preserves the original fetch, and never restores evicted bodies', async () => {
-  const source = await readFile(new URL('../network-capture.js', import.meta.url), 'utf8')
-  let finishSlowRequest
-  const pending = new Promise((resolve) => { finishSlowRequest = resolve })
+  const source = await bundle('network-capture', 'iife')
+  let finishSlowRequest!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { finishSlowRequest = resolve })
   const response = new Response('界'.repeat(50_000), {
     headers: { 'content-type': 'text/plain' },
   })
   const original = Promise.resolve(response)
   const context = createContext({
     document: { baseURI: 'http://localhost:8086/' },
-    fetch: (url) => {
+    fetch: (url: string | Request) => {
       if (url === '/slow') return pending
       return url instanceof Request ? original : Promise.resolve(new Response('ok'))
     },
@@ -26,9 +27,13 @@ test('capture keeps 50 starts, preserves the original fetch, and never restores 
     URL,
     structuredClone,
   })
+  Object.defineProperty(context, Symbol.for('copy-source-path-extension.network'), {
+    value: undefined,
+    configurable: true,
+  })
   runInContext(source, context)
 
-  const snapshot = () => runInContext(
+  const snapshot = (): NetworkSnapshot => runInContext(
     "globalThis[Symbol.for('copy-source-path-extension.network')](null, null)", context,
   )
   assert.equal(context.fetch('/slow'), pending)
@@ -46,8 +51,10 @@ test('capture keeps 50 starts, preserves the original fetch, and never restores 
   await setImmediate()
 
   const result = snapshot()
+  assert.ok(result.rows && result.selected)
   assert.equal(result.rows.length, 50)
-  assert.equal(result.rows.at(-1).url, 'http://localhost:8086/item-0')
+  assert.equal(result.rows.at(-1)?.url, 'http://localhost:8086/item-0')
+  assert.ok(typeof result.selected.request === 'object' && typeof result.selected.response === 'object')
   assert.equal(result.selected.request.text, '{"name":"首屏"}')
   assert.equal(result.selected.response.truncated, true)
   assert.equal(result.selected.response.text, '界'.repeat(43_690))

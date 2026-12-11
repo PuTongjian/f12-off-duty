@@ -1,17 +1,17 @@
-import { readNetworkRules } from './network-rules.js'
+import { readNetworkRules } from './network-rules.ts'
 
-const form = document.querySelector('form')
-const include = form.elements.namedItem('include')
-const ignore = form.elements.namedItem('ignore')
-const save = form.querySelector('button')
-const status = document.querySelector('#status')
+const form = document.querySelector('form')!
+const include = form.querySelector<HTMLTextAreaElement>('#include')!
+const ignore = form.querySelector<HTMLTextAreaElement>('#ignore')!
+const save = form.querySelector('button')!
+const status = document.querySelector('#status')!
 
-function showStatus(message, error = false) {
+function showStatus(message: string, error = false) {
   status.textContent = message
   status.toggleAttribute('data-error', error)
 }
 
-function parseRules(field) {
+function parseRules(field: HTMLTextAreaElement) {
   const rules = field.value.split('\n').map((line) => line.trim()).filter(Boolean)
   const invalid = rules.find((rule) => !/^(?:\/|[a-z][a-z\d+.-]*:)[^\s*]*\*?$|^\*$/i.test(rule))
   if (invalid !== undefined) {
@@ -28,7 +28,7 @@ form.addEventListener('submit', async (event) => {
   try {
     networkRules = { include: parseRules(include), ignore: parseRules(ignore) }
   } catch (error) {
-    showStatus(error.message, true)
+    showStatus(error instanceof Error ? error.message : String(error), true)
     return
   }
 

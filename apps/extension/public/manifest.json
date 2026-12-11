@@ -31,7 +31,7 @@
     },
     {
       "matches": ["http://localhost/*", "http://127.0.0.1/*"],
-      "js": ["network-panel-style.js", "network-panel.js"],
+      "js": ["network-panel.js"],
       "run_at": "document_idle"
     }
   ],

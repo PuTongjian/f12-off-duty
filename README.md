@@ -11,9 +11,12 @@ A tiny Chrome extension for debugging localhost right on the page.
 
 ## Get started
 
-1. Open `chrome://extensions` in Chrome 116+ and enable **Developer mode**.
-2. Click **Load unpacked** and select this folder.
-3. Reload your app on `http://localhost` or `http://127.0.0.1` and click **网络** (Network) in the bottom-right corner.
+1. Install Bun 1.4.2 or later, then run `bun install` and `bun run build` from the repository root.
+2. Open `chrome://extensions` in Chrome 116+ and enable **Developer mode**.
+3. Click **Load unpacked** and select `apps/extension/dist`.
+4. Reload your app on `http://localhost` or `http://127.0.0.1` and click **网络** (Network) in the bottom-right corner.
+
+For development, run `bun run dev` to rebuild after source changes, then reload the extension and the page. Run `bun run typecheck` and `bun test` to check your changes.
 
 Captures live in page memory and reset on reload. Each body is capped at 128 KiB.
 

@@ -1,45 +1,47 @@
+import type { CapturedBody, NetworkRules, RequestEntry, ReadSnapshot } from './network-types.ts'
+
 (() => {
   const snapshotKey = Symbol.for('copy-source-path-extension.network')
-  if (globalThis[snapshotKey]) return
+  const page = globalThis as typeof globalThis & Record<symbol, unknown>
+  if (page[snapshotKey]) return
 
   const ENTRY_LIMIT = 50
   const BODY_LIMIT = 128 * 1024
   const URL_LIMIT = 4096
-  const entries = new Map()
+  const entries = new Map<number, RequestEntry>()
   const encoder = new TextEncoder()
   const clone = globalThis.structuredClone
   let nextId = 0
   let revision = 0
-  let rules = { include: [], ignore: [] }
+  let rules: NetworkRules = { include: [], ignore: [] }
 
-  Object.defineProperty(globalThis, snapshotKey, {
-    value(selectedId, knownRevision) {
-      if (knownRevision === revision) return { revision }
-      const rows = Array.from(entries.values()).reverse()
-      const selected = entries.get(selectedId) ?? rows[0] ?? null
-      return {
-        revision,
-        rows: rows.map(({ id, kind, method, url, status }) => ({ id, kind, method, url, status })),
-        selected: clone(selected),
-      }
-    },
-  })
+  const snapshot: ReadSnapshot = (selectedId, knownRevision) => {
+    if (knownRevision === revision) return { revision }
+    const rows = Array.from(entries.values()).reverse()
+    const selected = (selectedId === null ? undefined : entries.get(selectedId)) ?? rows[0] ?? null
+    return {
+      revision,
+      rows: rows.map(({ id, kind, method, url, status }) => ({ id, kind, method, url, status })),
+      selected: clone(selected),
+    }
+  }
+  Object.defineProperty(globalThis, snapshotKey, { value: snapshot })
 
-  function matches(rule, url) {
+  function matches(rule: string, url: URL) {
     const value = rule.startsWith('/') ? url.pathname : url.href
     return rule.endsWith('*') ? value.startsWith(rule.slice(0, -1)) : value === rule
   }
 
-  function shouldCapture(url) {
+  function shouldCapture(url: URL) {
     return !rules.ignore.some((rule) => matches(rule, url)) &&
       (rules.include.length === 0 || rules.include.some((rule) => matches(rule, url)))
   }
 
   Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-rules'), {
-    value(settings) {
-      const isRuleList = (list) => Array.isArray(list) && list.every((rule) => typeof rule === 'string')
+    value(settings: Partial<NetworkRules> | null) {
+      const isRuleList = (list: unknown): list is string[] => Array.isArray(list) && list.every((rule) => typeof rule === 'string')
       if (!isRuleList(settings?.include) || !isRuleList(settings?.ignore)) return false
-      rules = settings
+      rules = { include: settings.include, ignore: settings.ignore }
       for (const [id, entry] of entries) {
         try {
           if (shouldCapture(new URL(entry.url))) continue
@@ -53,7 +55,7 @@
     },
   })
 
-  function start(kind, method, url) {
+  function start(kind: RequestEntry['kind'], method: string, url: URL) {
     if (!shouldCapture(url)) return
     const id = ++nextId
     entries.set(id, {
@@ -61,19 +63,22 @@
       request: 'pending',
       response: 'pending',
     })
-    if (entries.size > ENTRY_LIMIT) entries.delete(entries.keys().next().value)
+    if (entries.size > ENTRY_LIMIT) {
+      const oldest = entries.keys().next()
+      if (!oldest.done) entries.delete(oldest.value)
+    }
     revision++
     return id
   }
 
-  function update(id, patch) {
+  function update(id: number, patch: Partial<RequestEntry>) {
     const entry = entries.get(id)
     if (!entry) return
     Object.assign(entry, patch)
     revision++
   }
 
-  function textBody(text) {
+  function textBody(text: string) {
     const bytes = encoder.encode(text.slice(0, BODY_LIMIT + 1))
     if (bytes.length <= BODY_LIMIT) return { text, truncated: false }
     return {
@@ -82,14 +87,15 @@
     }
   }
 
-  function isText(type) {
+  function isText(type: string | null) {
     const mime = type?.split(';', 1)[0].trim().toLowerCase()
     return !mime || (mime.startsWith('text/') && mime !== 'text/event-stream') ||
       /^application\/(?:[\w.-]+\+)?(?:json|xml)$/.test(mime) ||
       mime === 'application/x-www-form-urlencoded' || mime === 'application/javascript'
   }
 
-  async function readStream(stream, id) {
+  async function readStream(stream: ReadableStream<Uint8Array> | null, id: number): Promise<CapturedBody> {
+    if (!stream) return 'unavailable'
     const reader = stream.getReader()
     const decoder = new TextDecoder()
     let size = 0
@@ -116,7 +122,7 @@
     }
   }
 
-  function recordBody(id, field, read) {
+  function recordBody(id: number, field: 'request' | 'response', read: () => CapturedBody | Promise<CapturedBody>) {
     try {
       const body = read()
       if (body instanceof Promise) {
@@ -132,7 +138,7 @@
     }
   }
 
-  function readRequestValue(body, id) {
+  function readRequestValue(body: unknown, id: number): CapturedBody | Promise<CapturedBody> {
     if (body == null) return 'none'
     if (typeof body === 'string') return textBody(body)
     if (body instanceof URLSearchParams) return textBody(body.toString())
@@ -147,7 +153,7 @@
     return 'unsupported'
   }
 
-  function readFetchRequest(request, init, method, id) {
+  function readFetchRequest(request: Request | null, init: RequestInit | undefined, method: string, id: number) {
     if (method === 'GET' || method === 'HEAD') return 'none'
     if (init?.body != null) return readRequestValue(init.body, id)
     if (!request?.body) return 'none'
@@ -156,19 +162,21 @@
   }
 
   const originalFetch = globalThis.fetch
-  globalThis.fetch = function fetch(input, init) {
-    let id
+  globalThis.fetch = function fetch(this: typeof globalThis, input: RequestInfo | URL, init?: RequestInit) {
+    let id: number | undefined
     try {
-      const request = input instanceof Request ? input : null
+      const isRequest = input instanceof Request
+      const request = isRequest ? input : null
       const method = String(init?.method ?? request?.method ?? 'GET').toUpperCase()
-      const url = new URL(request?.url ?? input, document.baseURI)
+      const url = new URL(isRequest ? input.url : input, document.baseURI)
       id = start('fetch', method, url)
-      if (id !== undefined) recordBody(id, 'request', () => readFetchRequest(request, init, method, id))
+      const requestId = id
+      if (requestId !== undefined) recordBody(requestId, 'request', () => readFetchRequest(request, init, method, requestId))
     } catch {
       // Leave native fetch responsible for processing invalid arguments.
     }
 
-    const result = originalFetch.apply(this, arguments)
+    const result: Promise<Response> = Reflect.apply(originalFetch, this, arguments)
     if (id === undefined) return result
     void result.then(
       (response) => {
@@ -186,13 +194,13 @@
     return result
   }
 
-  const xhrRequests = new WeakMap()
+  const xhrRequests = new WeakMap<XMLHttpRequest, { method: string; url: URL; cancel?: (() => void) | null }>()
   const xhr = XMLHttpRequest.prototype
   const originalOpen = xhr.open
   const originalSend = xhr.send
 
-  xhr.open = function open(method, url) {
-    originalOpen.apply(this, arguments)
+  xhr.open = function open(this: XMLHttpRequest, method: string, url: string | URL) {
+    Reflect.apply(originalOpen, this, arguments)
     xhrRequests.get(this)?.cancel?.()
     try {
       xhrRequests.set(this, {
@@ -204,15 +212,15 @@
     }
   }
 
-  xhr.send = function send(body) {
+  xhr.send = function send(this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
     const request = xhrRequests.get(this)
     if (!request || request.cancel || this.readyState !== XMLHttpRequest.OPENED) {
-      return originalSend.apply(this, arguments)
+      return Reflect.apply(originalSend, this, arguments)
     }
 
     const { method, url } = request
     const id = start('xhr', method, url)
-    if (id === undefined) return originalSend.apply(this, arguments)
+    if (id === undefined) return Reflect.apply(originalSend, this, arguments)
     recordBody(id, 'request', () => (
       method === 'GET' || method === 'HEAD' ? 'none' : readRequestValue(body, id)
     ))
@@ -251,7 +259,7 @@
 
     this.addEventListener('loadend', finish, { once: true })
     try {
-      return originalSend.apply(this, arguments)
+      return Reflect.apply(originalSend, this, arguments)
     } catch (error) {
       request.cancel?.()
       throw error

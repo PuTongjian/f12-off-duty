@@ -1,38 +1,45 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { bundle } from './bundle.ts'
 
-test('copy menu copies the page component path or shows why it failed', async (t) => {
+type ClickMenu = (info: { menuItemId: string; pageUrl: string }, tab: { id: number }) => Promise<void>
+
+test('copy menu copies the page component path or shows why it failed', async () => {
   const pageUrl = 'http://localhost:8086/project-management/project-plan'
-  const copied = []
-  const notices = []
-  let clickMenu
-  let componentPath = './src\\views\\updated-plan.vue'
-  let injectionError
-  let clipboardResult = { ok: true }
+  const copied: string[] = []
+  const notices: string[] = []
+  let clickMenu: ClickMenu | undefined
+  let componentPath: string | undefined = './src\\views\\updated-plan.vue'
+  let injectionError: Error | undefined
+  let clipboardResult: { ok: boolean; error?: string } = { ok: true }
 
-  globalThis.chrome = {
+  const chrome = {
     contextMenus: {
-      onClicked: { addListener: (listener) => (clickMenu = listener) },
+      onClicked: { addListener(listener: ClickMenu) { clickMenu = listener } },
     },
     runtime: {
-      getURL: (path) => path,
+      getURL: (path: string) => path,
       onInstalled: { addListener() {} },
       onMessage: { addListener() {} },
+      ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' },
       getContexts: async () => [{}],
-      sendMessage: async (message) => {
+      sendMessage: async (message: { type: string; text: string }) => {
         assert.equal(message.type, 'copy-to-clipboard')
         copied.push(message.text)
         return clipboardResult
       },
     },
     scripting: {
-      async executeScript({ target, world, args, func }) {
-        assert.deepEqual(target, { tabId: 42 })
+      async executeScript({ target, world, args, func }: {
+        target: chrome.scripting.InjectionTarget; world: string; args: unknown[]; func: Function
+      }) {
+        assert.deepEqual({ ...target }, { tabId: 42 })
         if (world === 'ISOLATED') {
           const notice = {
             style: {},
-            setAttribute(name, value) {
+            textContent: '',
+            setAttribute(name: string, value: string) {
               assert.equal(name, 'role')
               assert.equal(value, 'alert')
             },
@@ -42,7 +49,7 @@ test('copy menu copies the page component path or shows why it failed', async (t
             document: {
               getElementById: () => null,
               createElement: () => notice,
-              documentElement: { appendChild: (element) => notices.push(element.textContent) },
+              documentElement: { appendChild: (element: typeof notice) => notices.push(element.textContent) },
             },
             setTimeout() {},
           })
@@ -61,19 +68,21 @@ test('copy menu copies the page component path or shows why it failed', async (t
         const result = runInNewContext(`(${func})(...args)`, {
           args,
           location: { href: pageUrl },
-          document: { querySelector: (selector) => selector === '#app' ? { __vue_app__: app } : null },
+          document: { querySelector: (selector: string) => selector === '#app' ? { __vue_app__: app } : null },
         })
         return [{ result }]
       },
     },
   }
-  t.after(() => delete globalThis.chrome)
-
-  t.mock.method(console, 'debug', () => {})
-  const errors = t.mock.method(console, 'error', () => {})
-
-  await import('../service-worker.js')
-  const click = () => clickMenu({ menuItemId: 'copy-current-source-path', pageUrl }, { id: 42 })
+  let errors = 0
+  runInNewContext(await bundle('service-worker', 'esm'), {
+    chrome,
+    console: { debug() {}, error() { errors++ } },
+  })
+  const click = () => {
+    assert.ok(clickMenu)
+    return clickMenu({ menuItemId: 'copy-current-source-path', pageUrl }, { id: 42 })
+  }
 
   await click()
   assert.deepEqual(copied, ['src/views/updated-plan.vue'])
@@ -98,5 +107,5 @@ test('copy menu copies the page component path or shows why it failed', async (t
   await click()
   assert.equal(notices.at(-1), '复制失败，无法写入剪贴板')
   assert.equal(copied.length, 2)
-  assert.equal(errors.mock.callCount(), 1)
+  assert.equal(errors, 1)
 })

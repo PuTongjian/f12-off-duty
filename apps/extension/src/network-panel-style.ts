@@ -1,4 +1,4 @@
-const networkPanelStyles = `
+export const networkPanelStyles = `
 /* Hallmark · component: network panel · genre: modern-minimal · theme: petrol · v2.0.0 */
 /* The request list and payload panes hold the focus, with teal reserved for selection. */
 [data-theme="network"] {

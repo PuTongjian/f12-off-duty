@@ -1,4 +1,4 @@
-function copyText(text) {
+function copyText(text: string) {
   const textarea = document.createElement('textarea')
   textarea.value = text
   textarea.setAttribute('readonly', '')

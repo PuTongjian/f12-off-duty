@@ -1,11 +1,21 @@
-import { readNetworkRules } from './network-rules.js'
+import { readNetworkRules } from './network-rules.ts'
+import type { NetworkRules, ReadSnapshot, SetRules } from './network-types.ts'
+
+type NetworkTarget = chrome.scripting.InjectionTarget & { documentIds: [string] }
+type VueRoot = Element & {
+  __vue_app__?: {
+    config: { globalProperties: { $router?: {
+      currentRoute: { value: { matched: { components?: { default?: { __file?: unknown } } }[] } }
+    } } }
+  }
+}
 
 const MENU_ID = 'copy-current-source-path'
 const HOST_PATTERNS = ['http://localhost/*', 'http://127.0.0.1/*']
 
-let offscreenCreation
+let offscreenCreation: Promise<void> | undefined
 
-async function readPageSourcePath(tabId, pageUrl) {
+async function readPageSourcePath(tabId: number, pageUrl: string) {
   try {
     const [{ result } = {}] = await chrome.scripting.executeScript({
       target: { tabId },
@@ -14,7 +24,7 @@ async function readPageSourcePath(tabId, pageUrl) {
       func: (clickedUrl) => {
         if (location.href !== clickedUrl) return null
 
-        const app = document.querySelector('#app')?.__vue_app__
+        const app = (document.querySelector('#app') as VueRoot | null)?.__vue_app__
         const router = app?.config.globalProperties.$router
         const route = router?.currentRoute.value.matched.at(-1)
         return route?.components?.default?.__file ?? null
@@ -36,7 +46,7 @@ async function readPageSourcePath(tabId, pageUrl) {
   }
 }
 
-async function showCopyFailure(tabId, message) {
+async function showCopyFailure(tabId: number, message: string) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
@@ -86,7 +96,7 @@ function createContextMenu() {
 async function ensureOffscreenDocument() {
   const offscreenUrl = chrome.runtime.getURL('offscreen.html')
   const contexts = await chrome.runtime.getContexts({
-    contextTypes: ['OFFSCREEN_DOCUMENT'],
+    contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
     documentUrls: [offscreenUrl],
   })
 
@@ -96,7 +106,7 @@ async function ensureOffscreenDocument() {
     offscreenCreation = chrome.offscreen
       .createDocument({
         url: 'offscreen.html',
-        reasons: ['CLIPBOARD'],
+        reasons: [chrome.offscreen.Reason.CLIPBOARD],
         justification: 'Copy source paths and selected network data to the clipboard.',
       })
       .finally(() => {
@@ -107,7 +117,7 @@ async function ensureOffscreenDocument() {
   await offscreenCreation
 }
 
-async function copyText(text) {
+async function copyText(text: string) {
   await ensureOffscreenDocument()
   const result = await chrome.runtime.sendMessage({
     target: 'offscreen',
@@ -117,25 +127,29 @@ async function copyText(text) {
   if (!result?.ok) throw new Error(result?.error || 'Could not write to the clipboard.')
 }
 
-async function readNetworkSnapshot(sender, message) {
+async function readNetworkSnapshot(target: NetworkTarget, selectedId: number | null, revision: number | null) {
   const [{ result } = {}] = await chrome.scripting.executeScript({
-    target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
+    target,
     world: 'MAIN',
-    func: (selectedId, revision) => (
-      globalThis[Symbol.for('copy-source-path-extension.network')]?.(selectedId, revision)
+    func: (id: number | null, revision: number | null) => (
+      (globalThis as typeof globalThis & Record<symbol, ReadSnapshot | undefined>)
+        [Symbol.for('copy-source-path-extension.network')]?.(id, revision)
     ),
-    args: [message.selectedId, message.revision],
+    args: [selectedId, revision],
   })
   if (!result) throw new Error('Network capture is unavailable.')
   return result
 }
 
-async function applyNetworkRules(sender) {
+async function applyNetworkRules(target: NetworkTarget) {
   const rules = await readNetworkRules()
   const [{ result } = {}] = await chrome.scripting.executeScript({
-    target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
+    target,
     world: 'MAIN',
-    func: (rules) => globalThis[Symbol.for('copy-source-path-extension.network-rules')]?.(rules),
+    func: (rules: NetworkRules) => (
+      (globalThis as typeof globalThis & Record<symbol, SetRules | undefined>)
+        [Symbol.for('copy-source-path-extension.network-rules')]?.(rules)
+    ),
     args: [rules],
   })
   if (!result) throw new Error('Network capture is unavailable.')
@@ -146,16 +160,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sender.tab?.id === undefined || !sender.documentId ||
       !/^http:\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/.test(sender.url ?? '')) return false
 
-  let operation
+  const target: NetworkTarget = { tabId: sender.tab.id, documentIds: [sender.documentId] }
+  let operation: Promise<unknown>
   if (message.type === 'snapshot' &&
       (message.selectedId === null || Number.isSafeInteger(message.selectedId)) &&
       (message.revision === null || Number.isSafeInteger(message.revision))) {
-    operation = readNetworkSnapshot(sender, message)
+    operation = readNetworkSnapshot(target, message.selectedId, message.revision)
   } else if (message.type === 'copy' && typeof message.text === 'string' &&
              message.text.length <= 2 * 1024 * 1024) {
     operation = copyText(message.text)
   } else if (message.type === 'apply-rules') {
-    operation = applyNetworkRules(sender)
+    operation = applyNetworkRules(target)
   } else if (message.type === 'open-options') {
     operation = chrome.runtime.openOptionsPage()
   } else {
