@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
@@ -87,7 +88,7 @@ test('fod native host relays health requests, reports versions and times out', a
       request: { version: PROTOCOL_VERSION, id: 'shutdown', command: 'shutdown' },
     })
     assert.equal(shutdown.ok, true)
-    assert.equal(shutdown.shutdown, true)
+    assert.equal('shutdown' in shutdown && shutdown.shutdown, true)
     await child.exited
     await assert.rejects(stat(socketPath), { code: 'ENOENT' })
 
@@ -122,6 +123,70 @@ test('fod native host relays health requests, reports versions and times out', a
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('fod requests list returns JSON summaries and explicit connection errors', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'fod-list-home-'))
+  const cliDirectory = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
+  const origin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/'
+  const child = Bun.spawn([process.execPath, 'run', 'src/main.ts', origin], {
+    cwd: cliDirectory,
+    env: { ...process.env, HOME: home, FOD_NATIVE_REQUEST_TIMEOUT_MS: '80' },
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+  })
+  try {
+    await waitForSocket(getHostSocketPath(home))
+    const responsePromise = captureProcess([process.execPath, 'run', 'src/main.ts', 'requests', 'list', '--json', '--url', '/api', '--order', 'asc'], cliDirectory, home)
+    const nativeRequest = await readNativeMessage(child.stdout)
+    assert.deepEqual(nativeRequest, {
+      version: PROTOCOL_VERSION, id: nativeRequest.id, type: 'requests-list', url: '/api', order: 'asc',
+    })
+    const summary = { id: 2, kind: 'fetch', method: 'GET', url: 'http://localhost/api', status: 200,
+      pageUrl: 'http://localhost/app?tab=one#top', startedAt: 10, detailRef: 'doc:2' }
+    child.stdin.write(encodeNativeMessage({ version: PROTOCOL_VERSION, id: nativeRequest.id,
+      type: 'requests-list-result', ok: true, pageUrl: summary.pageUrl, match: 'exact', requests: [summary] }))
+    const result = await responsePromise
+    assert.equal(result.exitCode, 0)
+    assert.deepEqual(JSON.parse(result.stdout), { pageUrl: summary.pageUrl, match: 'exact', requests: [summary] })
+  } finally {
+    child.kill()
+    await child.exited
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('fod requests list process reports protocol, page and connection errors as JSON', async () => {
+  const cliDirectory = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
+  for (const error of ['extension-not-connected', 'no-queryable-page', 'protocol-version', 'timeout']) {
+    const home = await mkdtemp(join(tmpdir(), 'fod-list-error-'))
+    const socketPath = getHostSocketPath(home)
+    await mkdir(dirname(socketPath), { recursive: true })
+    const server = createServer((socket) => {
+      let buffer = ''
+      socket.setEncoding('utf8')
+      socket.on('data', (chunk) => {
+        buffer += chunk
+        if (!buffer.includes('\n')) return
+        const request = JSON.parse(buffer) as { id: string }
+        socket.end(JSON.stringify({ version: PROTOCOL_VERSION, id: request.id, ok: false, error, message: `test ${error}` }) + '\n')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve))
+    try {
+      const result = await captureProcess([process.execPath, 'run', 'src/main.ts', 'requests', 'list', '--json'], cliDirectory, home)
+      assert.equal(result.exitCode, 1)
+      assert.deepEqual(JSON.parse(result.stdout), { error, message: `test ${error}` })
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(home, { recursive: true, force: true })
+    }
+  }
+})
+
+async function captureProcess(command: string[], cwd: string, home: string) {
+  const child = Bun.spawn(command, { cwd, env: { ...process.env, HOME: home }, stdout: 'pipe', stderr: 'pipe' })
+  const [exitCode, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
+  return { exitCode, stdout }
+}
 
 async function waitForSocket(path: string) {
   for (let attempt = 0; attempt < 100; attempt++) {

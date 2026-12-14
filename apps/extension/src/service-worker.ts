@@ -1,5 +1,5 @@
 import { readNetworkRules } from './network-rules.ts'
-import { PROTOCOL_VERSION, type HealthRequest } from '@fod/protocol'
+import { PROTOCOL_VERSION, type HealthRequest, type RequestsListRequest, type RequestSummary } from '@fod/protocol'
 import type { NetworkRules, ReadSnapshot, SetRules } from './network-types.ts'
 
 type NetworkTarget = chrome.scripting.InjectionTarget & { documentIds: [string] }
@@ -27,12 +27,22 @@ function connectNativeHost() {
     nativePort = port
     port.onMessage.addListener((message: unknown) => {
       if (!message || typeof message !== 'object') return
-      const request = message as Partial<HealthRequest>
-      if (request.type !== 'health-check' || typeof request.id !== 'string') return
+      const request = message as Partial<RequestsListRequest>
+      if (request.type === 'requests-list' && typeof request.id === 'string') {
+        void listRequests(request).then((result) => {
+          port.postMessage({ version: PROTOCOL_VERSION, id: request.id, type: 'requests-list-result', ...result })
+        }, () => {
+          port.postMessage({ version: PROTOCOL_VERSION, id: request.id, type: 'requests-list-result', ok: false,
+            error: 'no-queryable-page', message: 'There is no queryable local page in the focused window.' })
+        })
+        return
+      }
+      const healthRequest = message as Partial<HealthRequest>
+      if (healthRequest.type !== 'health-check' || typeof healthRequest.id !== 'string') return
       reconnectDelay = 250
       port.postMessage({
         version: PROTOCOL_VERSION,
-        id: request.id,
+        id: healthRequest.id,
         type: 'health-result',
         host: true,
         extensionConnected: true,
@@ -57,6 +67,31 @@ function connectNativeHost() {
     }, reconnectDelay)
     reconnectDelay = Math.min(reconnectDelay * 2, 5000)
   }
+}
+
+async function listRequests(request: Partial<RequestsListRequest>) {
+  const focused = await chrome.windows.getLastFocused()
+  const [tab] = await chrome.tabs.query({ active: true, windowId: focused.id })
+  if (tab?.id === undefined || !/^http:\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/.test(tab.url ?? '')) {
+    return { ok: false as const, error: 'no-queryable-page' as const, message: 'There is no queryable local page in the focused window.' }
+  }
+  const [{ result, documentId } = {}] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id, frameIds: [0] },
+    world: 'MAIN',
+    func: () => {
+      const snapshot = (globalThis as typeof globalThis & Record<symbol, ((id: number | null, revision: number | null) => { rows?: RequestSummary[] }) | undefined>)
+        [Symbol.for('copy-source-path-extension.network')]
+      return { pageUrl: location.href, rows: snapshot?.(null, null).rows ?? [] }
+    },
+  })
+  if (!result || !documentId) return { ok: false as const, error: 'no-queryable-page' as const, message: 'The active page is unavailable.' }
+  const pageUrl = request.pageUrl ?? result.pageUrl
+  const ascending = request.order === 'asc'
+  const requests = result.rows.filter((row) => row.pageUrl === pageUrl &&
+    (!request.url || row.url.toLowerCase().includes(request.url.toLowerCase())))
+    .sort((left, right) => (left.startedAt - right.startedAt || left.id - right.id) * (ascending ? 1 : -1))
+    .map((row) => ({ ...row, detailRef: `${documentId}:${row.id}` }))
+  return { ok: true as const, pageUrl: result.pageUrl, match: request.pageUrl ? 'page-url' as const : 'exact' as const, requests }
 }
 
 async function readPageSourcePath(tabId: number, pageUrl: string) {

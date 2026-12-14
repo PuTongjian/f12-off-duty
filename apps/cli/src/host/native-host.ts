@@ -9,6 +9,7 @@ import {
   MAX_NATIVE_REQUEST_BYTES,
   PROTOCOL_VERSION,
   type HostMessage,
+  type RequestsListRequest,
   type SocketResponse,
 } from '@fod/protocol'
 
@@ -101,13 +102,8 @@ export async function runNativeHost({
       return
     }
     if (!portConnected) {
-      respond(socket, {
-        version: PROTOCOL_VERSION,
-        id: value.id,
-        ok: true,
-        host: true,
-        extensionConnected: false,
-      })
+      respond(socket, { version: PROTOCOL_VERSION, id: value.id, ok: false,
+        error: 'extension-not-connected', message: 'The extension is not connected.' })
       return
     }
 
@@ -133,7 +129,18 @@ export async function runNativeHost({
       pending.delete(value.id)
     })
     try {
-      sendExtensionMessage({ version: value.version, id: value.id, type: 'health-check' })
+      if (value.command === 'health') {
+        sendExtensionMessage({ version: value.version, id: value.id, type: 'health-check' })
+      } else {
+        sendExtensionMessage({
+          version: value.version,
+          id: value.id,
+          type: 'requests-list',
+          pageUrl: value.pageUrl,
+          url: value.url,
+          order: value.order ?? 'desc',
+        } satisfies RequestsListRequest)
+      }
     } catch {
       clearTimeout(timer)
       pending.delete(value.id)
@@ -194,24 +201,31 @@ export async function runNativeHost({
   }
 
   function handleExtensionMessage(value: unknown) {
-    if (!isHealthResponse(value)) return
-    const request = pending.get(value.id)
+    if (!value || typeof value !== 'object' || typeof (value as { id?: unknown }).id !== 'string') return
+    const responseMessage = value as Record<string, unknown>
+    if (responseMessage.type !== 'health-result' && responseMessage.type !== 'requests-list-result') return
+    const request = pending.get(responseMessage.id as string)
     if (!request) return
     clearTimeout(request.timer)
-    pending.delete(value.id)
-    if (value.version !== request.version) {
+    pending.delete(responseMessage.id as string)
+    if (!Number.isSafeInteger(responseMessage.version) || responseMessage.version !== request.version) {
       respond(request.socket, {
         version: PROTOCOL_VERSION,
-        id: value.id,
+        id: responseMessage.id as string,
         ok: false,
         error: 'protocol-version',
-        message: `Extension replied with protocol version ${value.version}.`,
+        message: `Extension replied with protocol version ${responseMessage.version}.`,
       })
       return
     }
+    if (responseMessage.type === 'requests-list-result') {
+      respond(request.socket, value as SocketResponse)
+      return
+    }
+    if (!isHealthResponse(value)) return
     const response: SocketResponse = {
       version: PROTOCOL_VERSION,
-      id: value.id,
+      id: responseMessage.id as string,
       ok: true,
       host: true,
       extensionConnected: value.extensionConnected,
@@ -233,9 +247,9 @@ export async function runNativeHost({
       respond(request.socket, {
         version: PROTOCOL_VERSION,
         id,
-        ok: true,
-        host: true,
-        extensionConnected: false,
+        ok: false,
+        error: 'extension-not-connected',
+        message: 'The extension disconnected before answering the request.',
       })
     }
     pending.clear()

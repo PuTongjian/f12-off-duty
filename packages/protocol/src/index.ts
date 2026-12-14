@@ -42,6 +42,11 @@ export type RequestErrorCode =
   | 'host-not-ready'
 
 export type HealthRequest = VersionedMessage<'health-check'>
+export type RequestsListRequest = VersionedMessage<'requests-list'> & {
+  pageUrl?: string
+  url?: string
+  order: 'asc' | 'desc'
+}
 
 export type HealthResponse = VersionedMessage<'health-result'> & {
   host: true
@@ -49,13 +54,25 @@ export type HealthResponse = VersionedMessage<'health-result'> & {
   extensionVersion?: string
 }
 
-export type HostMessage = HealthRequest
-export type ExtensionMessage = HealthResponse
+export type HostMessage = HealthRequest | RequestsListRequest
+export type ExtensionMessage = HealthResponse | (VersionedMessage<'requests-list-result'> & {
+  ok: true
+  pageUrl: string
+  match: 'exact' | 'page-url'
+  requests: RequestSummary[]
+}) | (VersionedMessage<'requests-list-result'> & {
+  ok: false
+  error: RequestErrorCode
+  message: string
+})
 
 export type SocketRequest = {
   version: number
   id: string
-  command: 'health' | 'shutdown'
+  command: 'health' | 'shutdown' | 'requests-list'
+  pageUrl?: string
+  url?: string
+  order?: 'asc' | 'desc'
 }
 
 export type SocketResponse =
@@ -68,6 +85,12 @@ export type SocketResponse =
       extensionVersion?: string
       shutdown?: true
     }
+  | (VersionedMessage<'requests-list-result'> & {
+      ok: true
+      pageUrl: string
+      match: 'exact' | 'page-url'
+      requests: RequestSummary[]
+    })
   | {
       version: number
       id: string
@@ -112,7 +135,7 @@ export function isSocketRequest(value: unknown): value is SocketRequest {
   if (!value || typeof value !== 'object') return false
   const request = value as Partial<SocketRequest>
   return typeof request.id === 'string' &&
-    (request.command === 'health' || request.command === 'shutdown') &&
+    (request.command === 'health' || request.command === 'shutdown' || request.command === 'requests-list') &&
     Number.isSafeInteger(request.version)
 }
 

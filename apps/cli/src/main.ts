@@ -34,10 +34,57 @@ async function main() {
     await unsetup()
   } else if (command === 'doctor') {
     await doctor(commandArgs.includes('--json'))
+  } else if (command === 'requests' && commandArgs[0] === 'list') {
+    await listRequests(commandArgs.slice(1))
   } else {
     printUsage()
     process.exitCode = 2
   }
+}
+
+async function listRequests(args: string[]) {
+  if (!args.includes('--json')) throw new Error('Usage: fod requests list --json [--page-url <url>] [--url <substring>] [--order asc|desc]')
+  const option = (name: string) => {
+    const index = args.indexOf(name)
+    return index < 0 ? undefined : args[index + 1]
+  }
+  const pageUrl = option('--page-url')
+  const url = option('--url')
+  const order = option('--order') ?? 'desc'
+  if (args.includes('--page-url') && !pageUrl || args.includes('--url') && url === undefined ||
+      (order !== 'asc' && order !== 'desc') || args.some((arg) => !['--json', '--page-url', pageUrl, '--url', url, '--order', option('--order')].includes(arg))) {
+    throw new Error('Invalid requests list options.')
+  }
+  const id = randomUUID()
+  let response: SocketResponse
+  try {
+    response = await requestHost({ home: process.env.HOME ?? '', request: {
+      version: PROTOCOL_VERSION, id, command: 'requests-list', pageUrl, url, order,
+    } })
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+    const errorCode = code === 'ENOENT' || code === 'ECONNREFUSED' ? 'extension-not-connected'
+      : error instanceof Error && error.message.includes('protocol version') ? 'protocol-version'
+        : error instanceof Error && error.message.includes('timed out') ? 'timeout' : 'host-not-ready'
+    printRequestError(errorCode, error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+    return
+  }
+  if (!response.ok) {
+    printRequestError(response.error, response.message)
+    process.exitCode = 1
+    return
+  }
+  if (!('pageUrl' in response)) {
+    printRequestError('invalid-request', 'The host returned an unexpected response.')
+    process.exitCode = 1
+    return
+  }
+  console.log(JSON.stringify({ pageUrl: response.pageUrl, match: response.match, requests: response.requests }))
+}
+
+function printRequestError(error: string, message: string) {
+  console.log(JSON.stringify({ error, message }))
 }
 
 async function setup(args: string[]) {
@@ -75,7 +122,7 @@ async function unsetup() {
       request: { version: PROTOCOL_VERSION, id: randomUUID(), command: 'shutdown' },
       timeoutMs: 500,
     })
-    hostStopped = response.ok && response.shutdown === true
+    hostStopped = response.ok && 'shutdown' in response && response.shutdown === true
   } catch {
     // The native host is already stopped when its Unix socket is unavailable.
   }
@@ -116,7 +163,7 @@ async function doctor(json: boolean) {
   const result = {
     registration: registered,
     host: hostResponse?.ok === true,
-    extension: hostResponse?.ok === true && hostResponse.extensionConnected,
+    extension: hostResponse?.ok === true && 'extensionConnected' in hostResponse && hostResponse.extensionConnected,
     protocolVersion: hostResponse?.ok ? hostResponse.version : undefined,
     error: socketError,
   }
@@ -132,7 +179,7 @@ async function doctor(json: boolean) {
 }
 
 function printUsage() {
-  console.error('Usage: fod <setup|unsetup|doctor>')
+  console.error('Usage: fod <setup|unsetup|doctor|requests list>')
 }
 
 void main().catch((error: unknown) => {
