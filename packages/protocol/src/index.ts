@@ -2,16 +2,48 @@ export const PROTOCOL_VERSION = 1
 export const MAX_NATIVE_HOST_MESSAGE_BYTES = 1024 * 1024
 export const MAX_NATIVE_REQUEST_BYTES = 64 * 1024 * 1024
 
-export type HealthRequest = {
+export type VersionedMessage<Type extends string> = {
   version: number
   id: string
-  type: 'health-check'
+  type: Type
 }
 
-export type HealthResponse = {
-  version: number
-  id: string
-  type: 'health-result'
+export type RequestBody =
+  | 'pending'
+  | 'none'
+  | 'unavailable'
+  | 'unsupported'
+  | { text: string; truncated: boolean }
+
+export type RequestSummary = {
+  id: number
+  kind: 'fetch' | 'xhr'
+  method: string
+  url: string
+  status: number | null
+  pageUrl: string
+  startedAt: number
+  detailRef: string
+}
+
+export type RequestDetails = RequestSummary & {
+  headers: Record<string, string>
+  request: RequestBody
+  response: RequestBody
+}
+
+export type RequestErrorCode =
+  | 'extension-not-connected'
+  | 'no-queryable-page'
+  | 'stale-reference'
+  | 'protocol-version'
+  | 'timeout'
+  | 'invalid-request'
+  | 'host-not-ready'
+
+export type HealthRequest = VersionedMessage<'health-check'>
+
+export type HealthResponse = VersionedMessage<'health-result'> & {
   host: true
   extensionConnected: boolean
   extensionVersion?: string
@@ -40,7 +72,7 @@ export type SocketResponse =
       version: number
       id: string
       ok: false
-      error: 'protocol-version' | 'host-not-ready' | 'timeout'
+      error: RequestErrorCode
       message: string
     }
 
