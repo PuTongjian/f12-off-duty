@@ -17,11 +17,15 @@ import type { CapturedBody, NetworkRules, RequestEntry, ReadSnapshot } from './n
 
   const snapshot: ReadSnapshot = (selectedId, knownRevision) => {
     if (knownRevision === revision) return { revision }
-    const rows = Array.from(entries.values()).reverse()
+    const rows = Array.from(entries.values()).sort((left, right) =>
+      right.startedAt - left.startedAt || right.id - left.id,
+    )
     const selected = (selectedId === null ? undefined : entries.get(selectedId)) ?? rows[0] ?? null
     return {
       revision,
-      rows: rows.map(({ id, kind, method, url, status }) => ({ id, kind, method, url, status })),
+      rows: rows.map(({ id, kind, method, url, pageUrl, startedAt, status }) => ({
+        id, kind, method, url, pageUrl, startedAt, status,
+      })),
       selected: clone(selected),
     }
   }
@@ -59,7 +63,13 @@ import type { CapturedBody, NetworkRules, RequestEntry, ReadSnapshot } from './n
     if (!shouldCapture(url)) return
     const id = ++nextId
     entries.set(id, {
-      id, kind, method, url: url.href.slice(0, URL_LIMIT), status: null,
+      id,
+      kind,
+      method,
+      url: url.href.slice(0, URL_LIMIT),
+      pageUrl: location.href,
+      startedAt: Date.now(),
+      status: null,
       request: 'pending',
       response: 'pending',
     })

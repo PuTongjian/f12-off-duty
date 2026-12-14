@@ -35,6 +35,12 @@
       "run_at": "document_idle"
     }
   ],
+  "web_accessible_resources": [
+    {
+      "resources": ["network-panel-app.js", "network-panel.css"],
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"]
+    }
+  ],
   "background": {
     "service_worker": "service-worker.js",
     "type": "module"

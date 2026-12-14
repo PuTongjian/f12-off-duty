@@ -9,6 +9,8 @@ export type RequestRow = {
   kind: 'fetch' | 'xhr'
   method: string
   url: string
+  pageUrl: string
+  startedAt: number
   status: number | null
 }
 

@@ -9,14 +9,17 @@ const sourceDir = join(root, 'src')
 
 async function build() {
   const groups = [
-    { format: 'iife', entries: ['network-capture', 'network-rule-sync', 'network-panel'] },
-    { format: 'esm', entries: ['service-worker', 'options', 'offscreen'] },
+    { format: 'iife', entries: ['network-capture', 'network-rule-sync', 'network-panel'], minify: false },
+    { format: 'esm', entries: ['service-worker', 'options', 'offscreen'], minify: false },
+    { format: 'esm', entries: ['network-panel-app'], minify: true },
   ] as const
 
-  const bundles = await Promise.all(groups.map(({ format, entries }) => Bun.build({
-    entrypoints: entries.map((name) => join(sourceDir, name + '.ts')),
+  const bundles = await Promise.all(groups.map(({ format, entries, minify }) => Bun.build({
+    entrypoints: entries.map((name) => join(sourceDir, name + (name === 'network-panel-app' ? '.tsx' : '.ts'))),
     target: 'browser',
     format,
+    minify,
+    define: minify ? { 'process.env.NODE_ENV': '"production"' } : undefined,
   })))
   const failed = bundles.find((bundle) => !bundle.success)
   if (failed) throw new AggregateError(failed.logs, 'Could not build extension')
