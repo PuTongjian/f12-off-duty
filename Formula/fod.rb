@@ -7,12 +7,12 @@ class Fod < Formula
 
   arch = Hardware::CPU.arm? ? "arm64" : "x64"
   checksum = if Hardware::CPU.arm?
-    "6090602e19931a7d7717b387f0a94dde02b0b243c3018ac9dbe24753cb67fd9b"
+    "7bbcabccee9e84588162d73d6a8deb99a21f97bb18940cf2a71ea3f4d42e904c"
   else
-    "0b2c1caad8afa86f475a65ee2c60c9e8d192ec959b1c168e94d35caf9f472e72"
+    "8c84030ea57a760d7d96d53b4a69ef1bb7d5ac4a5cb16ad31008e2a0cb4ce97c"
   end
-  url "https://github.com/PuTongjian/f12-off-duty/releases/download/v0.1.0/fod-darwin-#{arch}.tar.gz"
-  version "0.1.0"
+  url "https://github.com/PuTongjian/f12-off-duty/releases/download/v0.1.1/fod-darwin-#{arch}.tar.gz"
+  version "0.1.1"
   sha256 checksum
 
   def install
