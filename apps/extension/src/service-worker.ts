@@ -1,6 +1,6 @@
 import { readNetworkRules } from './network-rules.ts'
 import { PROTOCOL_VERSION, type HealthRequest, type RequestsListRequest, type RequestSummary } from '@fod/protocol'
-import type { NetworkRules, ReadSnapshot, SetRules } from './network-types.ts'
+import type { DocumentNetworkRecords, NetworkRecordEdit, NetworkRules, ReadSnapshot, SetRules } from './network-types.ts'
 
 type NetworkTarget = chrome.scripting.InjectionTarget & { documentIds: [string] }
 type VueRoot = Element & {
@@ -234,6 +234,21 @@ async function applyNetworkRules(target: NetworkTarget) {
   if (!result) throw new Error('Network capture is unavailable.')
 }
 
+async function editNetworkRecords(target: NetworkTarget, edit: NetworkRecordEdit) {
+  const [{ result } = {}] = await chrome.scripting.executeScript({
+    target,
+    world: 'MAIN',
+    func: (edit: NetworkRecordEdit) => {
+      const records = (globalThis as typeof globalThis & Record<symbol, DocumentNetworkRecords | undefined>)
+        [Symbol.for('copy-source-path-extension.network-records')]
+      return edit.type === 'remove' ? records?.remove(edit.id) : records?.clear()
+    },
+    args: [edit],
+  })
+  if (typeof result !== 'boolean') throw new Error('Network capture is unavailable.')
+  return result
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'network-panel' || sender.frameId !== 0 ||
       sender.tab?.id === undefined || !sender.documentId ||
@@ -246,6 +261,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       (message.selectedId === null || Number.isSafeInteger(message.selectedId)) &&
       (message.revision === null || Number.isSafeInteger(message.revision))) {
     operation = readNetworkSnapshot(target, message.selectedId, message.revision)
+  } else if (message.type === 'remove' && Number.isSafeInteger(message.id) && message.id > 0) {
+    operation = editNetworkRecords(target, { type: 'remove', id: message.id })
+  } else if (message.type === 'clear') {
+    operation = editNetworkRecords(target, { type: 'clear' })
   } else if (message.type === 'copy' && typeof message.text === 'string' &&
              message.text.length <= 2 * 1024 * 1024) {
     operation = copyText(message.text)

@@ -1,9 +1,71 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
+import { createContext, runInContext, runInNewContext } from 'node:vm'
+import type { DocumentNetworkRecords, NetworkRecordEdit } from '../src/network-types.ts'
 import { bundle } from './bundle.ts'
 
 type ClickMenu = (info: { menuItemId: string; pageUrl: string }, tab: { id: number }) => Promise<void>
+
+test('panel edits run only in the sending top-level document', async () => {
+  type Edit = NetworkRecordEdit & { target: 'network-panel' }
+  type Reply = { ok: boolean; data?: boolean }
+  type Listen = (message: Edit, sender: chrome.runtime.MessageSender, respond: (reply: Reply) => void) => boolean
+  let listen: Listen | undefined
+  const ids = new Set([1, 2])
+  const records: Pick<DocumentNetworkRecords, 'remove' | 'clear'> = {
+    remove: (id) => ids.delete(id),
+    clear() {
+      const changed = ids.size > 0
+      ids.clear()
+      return changed
+    },
+  }
+  const page = createContext({})
+  Object.defineProperty(page, Symbol.for('copy-source-path-extension.network-records'), { value: records })
+  const chrome = {
+    contextMenus: { onClicked: { addListener() {} } },
+    runtime: {
+      connectNative: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} } }),
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+      onMessage: { addListener(listener: Listen) { listen = listener } },
+    },
+    scripting: {
+      async executeScript({ target, world, args, func }: {
+        target: chrome.scripting.InjectionTarget; world: string; args: unknown[]; func: Function
+      }) {
+        assert.equal(target.tabId, 42)
+        assert.deepEqual(Array.from(target.documentIds ?? []), ['document-1'])
+        assert.equal(world, 'MAIN')
+        const call = runInContext(`(${func})`, page)
+        return [{ result: call(...args) }]
+      },
+    },
+  }
+  runInNewContext(await bundle('service-worker', 'esm'), { chrome })
+  assert.ok(listen)
+  const onMessage = listen
+  const sender = {
+    tab: { id: 42 } as chrome.tabs.Tab,
+    documentId: 'document-1',
+    frameId: 0,
+    url: 'http://127.0.0.1:8086/orders',
+  }
+  const send = (edit: NetworkRecordEdit) => new Promise<Reply>((resolve) => {
+    assert.equal(onMessage({ target: 'network-panel', ...edit }, sender, resolve), true)
+  })
+  const ignore = { target: 'network-panel', type: 'clear' } as const
+  assert.equal(onMessage(ignore, { ...sender, frameId: 1 }, () => assert.fail()), false)
+  assert.equal(onMessage(ignore, { ...sender, documentId: undefined }, () => assert.fail()), false)
+  assert.equal(onMessage({ ...ignore, type: 'remove', id: 0 }, sender, () => assert.fail()), false)
+  assert.equal((await send({ type: 'remove', id: 2 })).data, true)
+  const missing = await send({ type: 'remove', id: 2 })
+  assert.equal(missing.ok, true)
+  assert.equal(missing.data, false)
+  assert.deepEqual(Array.from(ids), [1])
+  assert.equal((await send({ type: 'clear' })).data, true)
+  assert.equal(ids.size, 0)
+})
 
 test('copy menu copies the page component path or shows why it failed', async () => {
   const pageUrl = 'http://localhost:8086/project-management/project-plan'

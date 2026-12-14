@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import type { CapturedBody, NetworkSnapshot, RequestEntry, RequestRow } from './network-types.ts'
+import type { CapturedBody, NetworkRecordEdit, NetworkSnapshot, RequestEntry, RequestOrder, RequestRow } from './network-types.ts'
 
 type PanelMessageResult = { ok: boolean; data?: NetworkSnapshot }
 type PanelMessage = { target: 'network-panel'; type: 'snapshot'; selectedId: number | null; revision: number | null }
@@ -18,19 +18,41 @@ export function RequestList({
   rows,
   selectedId,
   onSelect,
+  onRemove,
 }: {
   rows: RequestRow[]
   selectedId: number | null
   onSelect: (row: RequestRow) => void
+  onRemove: (id: number) => void
 }) {
+  const [openId, setOpenId] = React.useState<number | null>(null)
+
   if (rows.length === 0) {
-    return <p className="empty">暂无请求。操作页面后在这里查看。</p>
+    return <p className="empty" role="status">没有匹配的请求。</p>
   }
 
   return (
     <ul className="requests" aria-label="最近请求">
       {rows.map((row) => (
-        <li key={row.id}>
+        <li
+          className="request-row"
+          key={row.id}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            setOpenId(row.id)
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+              setOpenId((current) => current === row.id ? null : current)
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || openId !== row.id) return
+            event.stopPropagation()
+            setOpenId(null)
+            event.currentTarget.querySelector<HTMLButtonElement>('.request-actions-button')?.focus()
+          }}
+        >
           <button
             className="request"
             type="button"
@@ -55,6 +77,25 @@ export function RequestList({
               </span>
             </span>
           </button>
+          <button
+            className="toolbar-button request-actions-button"
+            type="button"
+            aria-label={`请求操作：${row.url}`}
+            aria-expanded={openId === row.id}
+            onClick={() => setOpenId(openId === row.id ? null : row.id)}
+          >
+            ⋯
+          </button>
+          {openId === row.id && (
+            <div className="request-actions">
+              <button className="toolbar-button" type="button" autoFocus onClick={() => {
+                setOpenId(null)
+                onRemove(row.id)
+              }}>
+                删除请求
+              </button>
+            </div>
+          )}
         </li>
       ))}
     </ul>
@@ -98,28 +139,40 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
   const [selectedId, setSelectedId] = React.useState<number | null>(null)
   const [failure, setFailure] = React.useState(false)
   const [feedback, setFeedback] = React.useState('')
-  const revision = React.useRef<number | null>(null)
+  const [urlSearch, setUrlSearch] = React.useState('')
+  const [order, setOrder] = React.useState<RequestOrder>('desc')
+  const [editError, setEditError] = React.useState('')
+  const [refreshKey, refreshAfterEdit] = React.useReducer((key: number) => key + 1, 0)
+  const search = React.useRef<HTMLInputElement>(null)
+  const cached = React.useRef<{ selectedId: number | null; revision: number | null }>({
+    selectedId: null,
+    revision: null,
+  })
 
   React.useEffect(() => {
     let active = true
     let timer = 0
 
     async function refresh() {
+      const previous = cached.current
       try {
         if (!(await fodNetworkRules.ready) && !(await fodNetworkRules.sync())) throw new Error()
-        const result = await sendSnapshot(selectedId, revision.current)
+        if (!active || cached.current !== previous) return
+        const result = await sendSnapshot(selectedId, previous.selectedId === selectedId ? previous.revision : null)
+        // A completed edit replaces the cache so an older read cannot overwrite its refresh.
+        if (!active || cached.current !== previous) return
         if (!result.ok) throw new Error()
         const next = result.data
-        if (next?.rows && active) {
-          revision.current = next.revision
+        if (next?.rows) {
+          cached.current = { selectedId, revision: next.revision }
           setSnapshot(next)
           setSelectedId((current) => next.rows?.some((row) => row.id === current)
             ? current
             : next.selected?.id ?? next.rows?.[0]?.id ?? null)
-          setFailure(false)
         }
+        setFailure(false)
       } catch {
-        if (active) {
+        if (active && cached.current === previous) {
           setFailure(true)
           setFeedback('暂时无法读取请求。请刷新页面后重试。')
         }
@@ -133,10 +186,25 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
       active = false
       window.clearTimeout(timer)
     }
-  }, [selectedId])
+  }, [selectedId, refreshKey])
 
   const rows = snapshot?.rows ?? []
+  const needle = urlSearch.toLowerCase()
+  const visibleRows = rows.filter((row) => row.url.toLowerCase().includes(needle))
+  if (order === 'asc') visibleRows.reverse()
   const selected = snapshot?.selected && snapshot.selected.id === selectedId ? snapshot.selected : null
+
+  async function editRecords(edit: NetworkRecordEdit) {
+    setEditError('')
+    try {
+      const result = await chrome.runtime.sendMessage({ target: 'network-panel', ...edit })
+      if (!result?.ok) throw new Error()
+      cached.current = { selectedId: null, revision: null }
+      refreshAfterEdit()
+    } catch {
+      setEditError(edit.type === 'clear' ? '清空失败，请重试。' : '删除失败，请重试。')
+    }
+  }
 
   function jsonOrText(body: CapturedBody): unknown {
     if (typeof body !== 'object' || body.truncated) return undefined
@@ -188,6 +256,34 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
         <button className="toolbar-button" type="button" onClick={() => void openRules()}>规则设置</button>
         <button className="toolbar-button close" type="button" onClick={onClose}>关闭</button>
       </header>
+      <div className="list-tools">
+        <input
+          className="request-search"
+          type="search"
+          aria-label="搜索请求 URL"
+          placeholder="搜索请求 URL"
+          ref={search}
+          value={urlSearch}
+          onChange={(event) => setUrlSearch(event.currentTarget.value)}
+        />
+        <button
+          className="toolbar-button"
+          type="button"
+          aria-label={order === 'desc' ? '请求排序：倒序' : '请求排序：正序'}
+          onClick={() => setOrder(order === 'desc' ? 'asc' : 'desc')}
+        >
+          {order === 'desc' ? '倒序' : '正序'}
+        </button>
+        <button
+          className="toolbar-button"
+          type="button"
+          disabled={rows.length === 0}
+          onClick={() => void editRecords({ type: 'clear' })}
+        >
+          清空
+        </button>
+      </div>
+      {editError && <p className="message" role="status">{editError}</p>}
       {failure ? (
         <p className="message" role="status">暂时无法读取请求。请刷新页面后重试。</p>
       ) : rows.length === 0 ? (
@@ -195,11 +291,15 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
       ) : (
         <div className="workspace">
           <RequestList
-            rows={rows}
+            rows={visibleRows}
             selectedId={selectedId}
             onSelect={(row) => {
               setSelectedId(row.id)
               setFeedback('')
+            }}
+            onRemove={(id) => {
+              search.current?.focus()
+              void editRecords({ type: 'remove', id })
             }}
           />
           {selected ? (

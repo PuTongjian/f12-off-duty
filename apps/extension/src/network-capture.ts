@@ -1,4 +1,4 @@
-import type { CapturedBody, NetworkRules, RequestEntry, ReadSnapshot } from './network-types.ts'
+import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, ReadSnapshot } from './network-types.ts'
 
 (() => {
   const snapshotKey = Symbol.for('copy-source-path-extension.network')
@@ -15,19 +15,39 @@ import type { CapturedBody, NetworkRules, RequestEntry, ReadSnapshot } from './n
   let revision = 0
   let rules: NetworkRules = { include: [], ignore: [] }
 
+  const records: DocumentNetworkRecords = {
+    list({ pageUrl, urlContains = '', order, knownRevision }) {
+      if (knownRevision === revision) return { revision }
+      const needle = urlContains.toLowerCase()
+      const direction = order === 'asc' ? 1 : -1
+      const rows = Array.from(entries.values())
+        .filter((entry) => (pageUrl === undefined || entry.pageUrl === pageUrl) && entry.url.toLowerCase().includes(needle))
+        .sort((left, right) => direction * (left.startedAt - right.startedAt || left.id - right.id))
+        .map(({ id, kind, method, url, pageUrl, startedAt, status }) => ({
+          id, kind, method, url, pageUrl, startedAt, status,
+        }))
+      return { revision, rows }
+    },
+    remove(id) {
+      if (!entries.delete(id)) return false
+      revision++
+      return true
+    },
+    clear() {
+      if (entries.size === 0) return false
+      entries.clear()
+      revision++
+      return true
+    },
+  }
+  Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-records'), { value: records })
+
   const snapshot: ReadSnapshot = (selectedId, knownRevision) => {
-    if (knownRevision === revision) return { revision }
-    const rows = Array.from(entries.values()).sort((left, right) =>
-      right.startedAt - left.startedAt || right.id - left.id,
-    )
-    const selected = (selectedId === null ? undefined : entries.get(selectedId)) ?? rows[0] ?? null
-    return {
-      revision,
-      rows: rows.map(({ id, kind, method, url, pageUrl, startedAt, status }) => ({
-        id, kind, method, url, pageUrl, startedAt, status,
-      })),
-      selected: clone(selected),
-    }
+    const result = records.list({ order: 'desc', knownRevision: knownRevision ?? undefined })
+    if (!result.rows) return result
+    const selected = selectedId === null ? undefined : entries.get(selectedId)
+    const first = result.rows[0]
+    return { ...result, selected: clone(selected ?? (first ? entries.get(first.id) : undefined) ?? null) }
   }
   Object.defineProperty(globalThis, snapshotKey, { value: snapshot })
 
@@ -46,11 +66,10 @@ import type { CapturedBody, NetworkRules, RequestEntry, ReadSnapshot } from './n
       const isRuleList = (list: unknown): list is string[] => Array.isArray(list) && list.every((rule) => typeof rule === 'string')
       if (!isRuleList(settings?.include) || !isRuleList(settings?.ignore)) return false
       rules = { include: settings.include, ignore: settings.ignore }
-      for (const [id, entry] of entries) {
+      for (const entry of entries.values()) {
         try {
           if (shouldCapture(new URL(entry.url))) continue
-          entries.delete(id)
-          revision++
+          records.remove(entry.id)
         } catch {
           // A truncated URL may no longer be parseable.
         }

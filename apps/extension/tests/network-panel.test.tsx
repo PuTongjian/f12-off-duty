@@ -3,15 +3,12 @@ import test from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
 import { Window } from 'happy-dom'
-import type { RequestRow } from '../src/network-types.ts'
+import type { RequestEntry } from '../src/network-types.ts'
 
-test('request list renders request metadata and updates when the request completes', async () => {
+async function withPanelDOM(run: (browser: Window) => Promise<void>) {
   const browser = new Window({ url: 'http://localhost:8086/orders?shop=1' })
-  const previousWindow = globalThis.window
-  const previousDocument = globalThis.document
-  const previousNavigator = globalThis.navigator
-  const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
-  const previousActFlag = globals.IS_REACT_ACT_ENVIRONMENT
+  const keys = ['window', 'document', 'navigator', 'IS_REACT_ACT_ENVIRONMENT', 'chrome', 'fodNetworkRules']
+  const previous = keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   Object.defineProperties(globalThis, {
     window: { configurable: true, value: browser },
     document: { configurable: true, value: browser.document },
@@ -20,12 +17,24 @@ test('request list renders request metadata and updates when the request complet
   })
 
   try {
+    await run(browser)
+  } finally {
+    await browser.happyDOM.abort()
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+}
+
+test('request list renders request metadata and updates when the request completes', () =>
+  withPanelDOM(async (browser) => {
     const { createRoot } = await import('react-dom/client')
     const { RequestList } = await import('../src/network-panel-app.tsx')
     const container = browser.document.createElement('div')
     browser.document.body.append(container)
     const root = createRoot(container as unknown as Element)
-    const row: RequestRow = {
+    const row: RequestEntry = {
       id: 12,
       kind: 'fetch',
       method: 'POST',
@@ -33,10 +42,12 @@ test('request list renders request metadata and updates when the request complet
       pageUrl: 'http://localhost:8086/orders?shop=1',
       startedAt: 1_700_000_000_000,
       status: null,
+      request: 'none',
+      response: 'pending',
     }
 
     await act(async () => root.render(
-      React.createElement(RequestList, { rows: [row], selectedId: 12, onSelect() {} }),
+      React.createElement(RequestList, { rows: [row], selectedId: 12, onSelect() {}, onRemove() {} }),
     ))
 
     const item = container.querySelector('button.request')
@@ -52,19 +63,140 @@ test('request list renders request metadata and updates when the request complet
         rows: [{ ...row, status: 201 }],
         selectedId: 12,
         onSelect() {},
+        onRemove() {},
       }),
     ))
 
     assert.match(item.textContent ?? '', /201/)
     assert.equal(container.querySelectorAll('li').length, 1)
     await act(async () => root.unmount())
-  } finally {
-    browser.happyDOM.abort()
+  }),
+)
+
+test('panel searches and sorts requests, deletes from both row controls, and clears hidden records', () =>
+  withPanelDOM(async (browser) => {
+    const urls = ['/api/Orders/second', '/api/Settings', '/api/Orders/first', '/api/Health']
+    let rows: RequestEntry[] = urls.map((path, index) => ({
+      id: urls.length - index,
+      kind: 'fetch',
+      method: 'GET',
+      url: new URL(path, browser.location.href).href,
+      pageUrl: browser.location.href,
+      startedAt: urls.length - index,
+      status: 200,
+      request: 'none',
+      response: 'none',
+    }))
+    let revision = 1
+    const removedIds: number[] = []
+    let clearedIds: number[] = []
     Object.defineProperties(globalThis, {
-      window: { configurable: true, value: previousWindow },
-      document: { configurable: true, value: previousDocument },
-      navigator: { configurable: true, value: previousNavigator },
-      IS_REACT_ACT_ENVIRONMENT: { configurable: true, value: previousActFlag },
+      chrome: {
+        configurable: true,
+        value: {
+          runtime: {
+            async sendMessage(message: { type: string; id?: number; selectedId?: number; revision?: number }) {
+              switch (message.type) {
+                case 'snapshot': {
+                  const selected = rows.find((row) => row.id === message.selectedId) ?? rows[0] ?? null
+                  return { ok: true, data: message.revision === revision ? { revision } : { rows, selected, revision } }
+                }
+                case 'remove':
+                  assert.ok(message.id)
+                  removedIds.push(message.id)
+                  rows = rows.filter((row) => row.id !== message.id)
+                  break
+                case 'clear':
+                  clearedIds = rows.map((row) => row.id)
+                  rows = []
+                  break
+                default:
+                  assert.fail(`Unexpected message: ${message.type}`)
+              }
+              revision++
+              return { ok: true, data: true }
+            },
+          },
+        },
+      },
+      fodNetworkRules: { configurable: true, value: { ready: Promise.resolve(true) } },
     })
-  }
-})
+
+    const { mountNetworkPanel } = await import('../src/network-panel-app.tsx')
+    const container = browser.document.createElement('div')
+    const host = browser.document.createElement('div')
+    browser.document.body.append(host)
+    const shadow = host.attachShadow({ mode: 'closed' })
+    shadow.append(container)
+    let unmount!: () => void
+    await act(async () => { unmount = mountNetworkPanel(container as unknown as HTMLElement, () => {}) })
+
+    try {
+      const paths = () => Array.from(container.querySelectorAll('button.request'), (button) =>
+        new URL(button.getAttribute('title') ?? '').pathname,
+      )
+      const findButton = (text: string) => {
+        const button = Array.from(container.querySelectorAll('button')).find((item) => item.textContent === text)
+        assert.ok(button)
+        return button
+      }
+      const search = container.querySelector('input[type="search"]')
+      assert.ok(search)
+      const filter = async (text: string) => {
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, 'value')?.set
+          assert.ok(setter)
+          setter.call(search, text)
+          search.dispatchEvent(new browser.Event('input', { bubbles: true }))
+        })
+      }
+
+      assert.deepEqual(paths(), urls)
+      await filter('oRdeRS')
+      assert.deepEqual(paths(), ['/api/Orders/second', '/api/Orders/first'])
+      await act(async () => findButton('倒序').click())
+      assert.deepEqual(paths(), ['/api/Orders/first', '/api/Orders/second'])
+      await act(async () => findButton('正序').click())
+      assert.deepEqual(paths(), ['/api/Orders/second', '/api/Orders/first'])
+      await filter('')
+      assert.deepEqual(paths(), urls)
+
+      const firstRow = container.querySelector('.request-row button.request')
+      assert.ok(firstRow)
+      const contextMenu = new browser.MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true })
+      await act(async () => { firstRow.dispatchEvent(contextMenu) })
+      assert.equal(contextMenu.defaultPrevented, true)
+      await act(async () => findButton('删除请求').click())
+      assert.deepEqual(removedIds, [4])
+      assert.deepEqual(paths(), ['/api/Settings', '/api/Orders/first', '/api/Health'])
+
+      const actions = container.querySelector('button.request-actions-button')
+      assert.ok(actions instanceof browser.HTMLButtonElement)
+      actions.focus()
+      assert.equal(shadow.activeElement, actions)
+      await act(async () => actions.click())
+      const removeButton = findButton('删除请求')
+      assert.equal(shadow.activeElement, removeButton)
+      await act(async () => {
+        removeButton.dispatchEvent(new browser.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      assert.equal(shadow.activeElement, actions)
+      assert.equal(actions.getAttribute('aria-expanded'), 'false')
+      await act(async () => actions.click())
+      await act(async () => findButton('删除请求').click())
+      assert.deepEqual(removedIds, [4, 3])
+      assert.deepEqual(paths(), ['/api/Orders/first', '/api/Health'])
+
+      await filter('no-matches')
+      assert.deepEqual(paths(), [])
+      assert.equal(findButton('清空').disabled, false)
+      await act(async () => findButton('清空').click())
+      assert.deepEqual(clearedIds, [2, 1])
+      assert.equal(findButton('清空').disabled, true)
+      await filter('')
+      assert.deepEqual(paths(), [])
+    } finally {
+      await act(async () => unmount())
+    }
+  }),
+)
