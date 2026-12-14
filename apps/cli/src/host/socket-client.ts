@@ -1,5 +1,6 @@
 import { createConnection } from 'node:net'
 import {
+  MAX_NATIVE_REQUEST_BYTES,
   PROTOCOL_VERSION,
   type SocketRequest,
   type SocketResponse,
@@ -18,6 +19,9 @@ export async function requestHost({
   timeoutMs = 2000,
 }: RequestHostOptions): Promise<SocketResponse> {
   const socket = createConnection(getHostSocketPath(home))
+  // Chrome can send more than 1 MiB to the host. JSON escaping can push a record with
+  // two captured bodies over that size even though each body is limited to 128 KiB.
+  const responseLimit = request.command === 'requests-show' ? MAX_NATIVE_REQUEST_BYTES + 1 : 1024 * 1024
   const response = await new Promise<unknown>((resolve, reject) => {
     let buffer = ''
     const timer = setTimeout(() => {
@@ -28,10 +32,10 @@ export async function requestHost({
     socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'))
     socket.on('data', (chunk: string) => {
       buffer += chunk
-      if (Buffer.byteLength(buffer) > 1024 * 1024) {
+      if (Buffer.byteLength(buffer) > responseLimit) {
         clearTimeout(timer)
         socket.destroy()
-        reject(new Error('Native host socket response exceeds 1 MiB.'))
+        reject(new Error('Native host socket response exceeds the allowed size.'))
         return
       }
       const newline = buffer.indexOf('\n')

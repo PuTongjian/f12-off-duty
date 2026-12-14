@@ -9,11 +9,8 @@ export type VersionedMessage<Type extends string> = {
 }
 
 export type RequestBody =
-  | 'pending'
-  | 'none'
-  | 'unavailable'
-  | 'unsupported'
-  | { text: string; truncated: boolean }
+  | { status: 'pending' | 'none' | 'unavailable' | 'unsupported' }
+  | { status: 'available' | 'truncated'; text: string }
 
 export type RequestSummary = {
   id: number
@@ -27,7 +24,7 @@ export type RequestSummary = {
 }
 
 export type RequestDetails = RequestSummary & {
-  headers: Record<string, string>
+  headers: { status: 'available' | 'none'; values: Record<string, string> }
   request: RequestBody
   response: RequestBody
 }
@@ -42,11 +39,13 @@ export type RequestErrorCode =
   | 'host-not-ready'
 
 export type HealthRequest = VersionedMessage<'health-check'>
+export type RequestMatch = 'exact' | 'page-url'
 export type RequestsListRequest = VersionedMessage<'requests-list'> & {
   pageUrl?: string
   url?: string
   order: 'asc' | 'desc'
 }
+export type RequestsShowRequest = VersionedMessage<'requests-show'> & { ref: string }
 
 export type HealthResponse = VersionedMessage<'health-result'> & {
   host: true
@@ -54,26 +53,39 @@ export type HealthResponse = VersionedMessage<'health-result'> & {
   extensionVersion?: string
 }
 
-export type HostMessage = HealthRequest | RequestsListRequest
-export type ExtensionMessage = HealthResponse | (VersionedMessage<'requests-list-result'> & {
+export type HostMessage = HealthRequest | RequestsListRequest | RequestsShowRequest
+type RequestsListSuccess = VersionedMessage<'requests-list-result'> & {
   ok: true
   pageUrl: string
-  match: 'exact' | 'page-url'
+  match: RequestMatch
   requests: RequestSummary[]
-}) | (VersionedMessage<'requests-list-result'> & {
+}
+type RequestsShowSuccess = VersionedMessage<'requests-show-result'> & {
+  ok: true
+  pageUrl: string
+  match: RequestMatch
+  request: RequestDetails
+}
+type RequestFailure = {
   ok: false
   error: RequestErrorCode
   message: string
-})
+}
+export type ExtensionMessage = HealthResponse | RequestsListSuccess | RequestsShowSuccess |
+  (VersionedMessage<'requests-list-result' | 'requests-show-result'> & RequestFailure)
+
+export type SocketQuery =
+  | { command: 'requests-list'; pageUrl?: string; url?: string; order?: 'asc' | 'desc' }
+  | { command: 'requests-show'; ref: string }
 
 export type SocketRequest = {
   version: number
   id: string
-  command: 'health' | 'shutdown' | 'requests-list'
-  pageUrl?: string
-  url?: string
-  order?: 'asc' | 'desc'
-}
+} & (
+  | { command: 'health' }
+  | { command: 'shutdown' }
+  | SocketQuery
+)
 
 export type SocketResponse =
   | {
@@ -85,19 +97,9 @@ export type SocketResponse =
       extensionVersion?: string
       shutdown?: true
     }
-  | (VersionedMessage<'requests-list-result'> & {
-      ok: true
-      pageUrl: string
-      match: 'exact' | 'page-url'
-      requests: RequestSummary[]
-    })
-  | {
-      version: number
-      id: string
-      ok: false
-      error: RequestErrorCode
-      message: string
-    }
+  | RequestsListSuccess
+  | RequestsShowSuccess
+  | ({ version: number; id: string } & RequestFailure)
 
 export function encodeNativeMessage(message: unknown): Uint8Array {
   const body = new TextEncoder().encode(JSON.stringify(message))
@@ -135,7 +137,8 @@ export function isSocketRequest(value: unknown): value is SocketRequest {
   if (!value || typeof value !== 'object') return false
   const request = value as Partial<SocketRequest>
   return typeof request.id === 'string' &&
-    (request.command === 'health' || request.command === 'shutdown' || request.command === 'requests-list') &&
+    (request.command === 'health' || request.command === 'shutdown' || request.command === 'requests-list' ||
+      (request.command === 'requests-show' && typeof request.ref === 'string')) &&
     Number.isSafeInteger(request.version)
 }
 

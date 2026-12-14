@@ -24,6 +24,8 @@ test('panel edits run only in the sending top-level document', async () => {
   Object.defineProperty(page, Symbol.for('copy-source-path-extension.network-records'), { value: records })
   const chrome = {
     contextMenus: { onClicked: { addListener() {} } },
+    tabs: { onActivated: { addListener() {} } },
+    windows: { onFocusChanged: { addListener() {} } },
     runtime: {
       connectNative: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} } }),
       onInstalled: { addListener() {} },
@@ -77,6 +79,8 @@ test('copy menu copies the page component path or shows why it failed', async ()
   let clipboardResult: { ok: boolean; error?: string } = { ok: true }
 
   const chrome = {
+    tabs: { onActivated: { addListener() {} } },
+    windows: { onFocusChanged: { addListener() {} } },
     contextMenus: {
       onClicked: { addListener(listener: ClickMenu) { clickMenu = listener } },
     },

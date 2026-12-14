@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 import {
   PROTOCOL_VERSION,
+  type RequestErrorCode,
+  type SocketQuery,
   type SocketResponse,
 } from '@fod/protocol'
 import { runNativeHost } from './host/native-host.ts'
@@ -36,6 +38,8 @@ async function main() {
     await doctor(commandArgs.includes('--json'))
   } else if (command === 'requests' && commandArgs[0] === 'list') {
     await listRequests(commandArgs.slice(1))
+  } else if (command === 'requests' && commandArgs[0] === 'show') {
+    await showRequest(commandArgs.slice(1))
   } else {
     printUsage()
     process.exitCode = 2
@@ -55,36 +59,50 @@ async function listRequests(args: string[]) {
       (order !== 'asc' && order !== 'desc') || args.some((arg) => !['--json', '--page-url', pageUrl, '--url', url, '--order', option('--order')].includes(arg))) {
     throw new Error('Invalid requests list options.')
   }
-  const id = randomUUID()
-  let response: SocketResponse
+  const response = await queryRequests({ command: 'requests-list', pageUrl, url, order })
+  if (!response) return
+  if (!('type' in response) || response.type !== 'requests-list-result') {
+    printRequestError('invalid-request', 'The host returned an unexpected response.')
+    return
+  }
+  console.log(JSON.stringify({ pageUrl: response.pageUrl, match: response.match, requests: response.requests }))
+}
+
+async function showRequest(args: string[]) {
+  const [ref, format] = args
+  if (args.length !== 2 || !ref || ref.startsWith('-') || format !== '--json') {
+    printRequestError('invalid-request', 'Usage: fod requests show <ref> --json')
+    return
+  }
+  const response = await queryRequests({ command: 'requests-show', ref })
+  if (!response) return
+  if (!('type' in response) || response.type !== 'requests-show-result') {
+    printRequestError('invalid-request', 'The host returned an unexpected response.')
+    return
+  }
+  console.log(JSON.stringify({ pageUrl: response.pageUrl, match: response.match, request: response.request }))
+}
+
+async function queryRequests(query: SocketQuery) {
   try {
-    response = await requestHost({ home: process.env.HOME ?? '', request: {
-      version: PROTOCOL_VERSION, id, command: 'requests-list', pageUrl, url, order,
-    } })
+    const response = await requestHost({
+      home: process.env.HOME ?? '',
+      request: { version: PROTOCOL_VERSION, id: randomUUID(), ...query },
+    })
+    if (response.ok) return response
+    printRequestError(response.error, response.message)
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
     const errorCode = code === 'ENOENT' || code === 'ECONNREFUSED' ? 'extension-not-connected'
       : error instanceof Error && error.message.includes('protocol version') ? 'protocol-version'
         : error instanceof Error && error.message.includes('timed out') ? 'timeout' : 'host-not-ready'
     printRequestError(errorCode, error instanceof Error ? error.message : String(error))
-    process.exitCode = 1
-    return
   }
-  if (!response.ok) {
-    printRequestError(response.error, response.message)
-    process.exitCode = 1
-    return
-  }
-  if (!('pageUrl' in response)) {
-    printRequestError('invalid-request', 'The host returned an unexpected response.')
-    process.exitCode = 1
-    return
-  }
-  console.log(JSON.stringify({ pageUrl: response.pageUrl, match: response.match, requests: response.requests }))
 }
 
-function printRequestError(error: string, message: string) {
+function printRequestError(error: RequestErrorCode, message: string) {
   console.log(JSON.stringify({ error, message }))
+  process.exitCode = 1
 }
 
 async function setup(args: string[]) {
@@ -179,7 +197,7 @@ async function doctor(json: boolean) {
 }
 
 function printUsage() {
-  console.error('Usage: fod <setup|unsetup|doctor|requests list>')
+  console.error('Usage: fod <setup|unsetup|doctor|requests list|requests show>')
 }
 
 void main().catch((error: unknown) => {

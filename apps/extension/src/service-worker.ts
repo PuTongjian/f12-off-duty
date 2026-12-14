@@ -1,6 +1,24 @@
 import { readNetworkRules } from './network-rules.ts'
-import { PROTOCOL_VERSION, type HealthRequest, type RequestsListRequest } from '@fod/protocol'
-import type { DocumentNetworkRecords, NetworkRecordEdit, NetworkRules, ReadRequest, ReadSnapshot, SetRules } from './network-types.ts'
+import {
+  PROTOCOL_VERSION,
+  type ExtensionMessage,
+  type HostMessage,
+  type RequestBody,
+  type RequestDetails,
+  type RequestMatch,
+  type RequestsListRequest,
+  type RequestsShowRequest,
+} from '@fod/protocol'
+import type {
+  CapturedBody,
+  DocumentNetworkRecords,
+  NetworkRecordEdit,
+  NetworkRules,
+  ReadRequest,
+  ReadSnapshot,
+  RequestListQuery,
+  SetRules,
+} from './network-types.ts'
 
 type NetworkTarget = chrome.scripting.InjectionTarget & { documentIds: [string] }
 type VueRoot = Element & {
@@ -15,6 +33,30 @@ const MENU_ID = 'copy-current-source-path'
 const NATIVE_HOST_NAME = 'com.f12offduty.host'
 const HOST_PATTERNS = ['http://localhost/*', 'http://127.0.0.1/*']
 
+type DetailReference = {
+  tabId: number
+  windowId: number
+  documentId: string
+  id: number
+  match: RequestMatch
+  pageUrl: string
+  urlContains: string
+}
+
+// Keep recent references in the worker without embedding tab or query data in the tokens.
+const DETAIL_REFERENCE_LIMIT = 500
+const detailReferences = new Map<string, DetailReference>()
+const NO_QUERYABLE_PAGE = {
+  ok: false,
+  error: 'no-queryable-page',
+  message: 'There is no queryable local page in the focused window.',
+} as const
+const STALE_REFERENCE = {
+  ok: false,
+  error: 'stale-reference',
+  message: 'This request reference is no longer valid. Run fod requests list --json again.',
+} as const
+
 let offscreenCreation: Promise<void> | undefined
 let nativePort: chrome.runtime.Port | undefined
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
@@ -27,22 +69,28 @@ function connectNativeHost() {
     nativePort = port
     port.onMessage.addListener((message: unknown) => {
       if (!message || typeof message !== 'object') return
-      const request = message as Partial<RequestsListRequest>
-      if (request.type === 'requests-list' && typeof request.id === 'string') {
-        void listRequests(request).then((result) => {
-          port.postMessage({ version: PROTOCOL_VERSION, id: request.id, type: 'requests-list-result', ...result })
-        }, () => {
-          port.postMessage({ version: PROTOCOL_VERSION, id: request.id, type: 'requests-list-result', ok: false,
-            error: 'no-queryable-page', message: 'There is no queryable local page in the focused window.' })
+      const request = message as Partial<HostMessage>
+      if (typeof request.id !== 'string') return
+      const envelope = { version: PROTOCOL_VERSION, id: request.id }
+      const reply = (result: ExtensionMessage) => {
+        if (nativePort === port) port.postMessage(result)
+      }
+      if (request.type === 'requests-list') {
+        void listRequests(request).catch(() => NO_QUERYABLE_PAGE).then((result) => {
+          reply({ ...envelope, type: 'requests-list-result', ...result })
         })
         return
       }
-      const healthRequest = message as Partial<HealthRequest>
-      if (healthRequest.type !== 'health-check' || typeof healthRequest.id !== 'string') return
+      if (request.type === 'requests-show') {
+        void showRequest(request).catch(() => STALE_REFERENCE).then((result) => {
+          reply({ ...envelope, type: 'requests-show-result', ...result })
+        })
+        return
+      }
+      if (request.type !== 'health-check') return
       reconnectDelay = 250
-      port.postMessage({
-        version: PROTOCOL_VERSION,
-        id: healthRequest.id,
+      reply({
+        ...envelope,
         type: 'health-result',
         host: true,
         extensionConnected: true,
@@ -69,17 +117,27 @@ function connectNativeHost() {
   }
 }
 
-async function listRequests(request: Partial<RequestsListRequest>) {
+async function getActiveLocalTab() {
   const focused = await chrome.windows.getLastFocused()
+  if (focused.id === undefined) return null
   const [tab] = await chrome.tabs.query({ active: true, windowId: focused.id })
   if (tab?.id === undefined || !/^http:\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/.test(tab.url ?? '')) {
-    return { ok: false as const, error: 'no-queryable-page' as const, message: 'There is no queryable local page in the focused window.' }
+    return null
   }
+  return { tabId: tab.id, windowId: focused.id }
+}
+
+async function listRequests(request: Partial<RequestsListRequest>) {
+  const active = await getActiveLocalTab()
+  if (!active) return NO_QUERYABLE_PAGE
+  const pageUrl = request.pageUrl || undefined
+  const urlContains = request.url?.toLowerCase() ?? ''
+  const match: RequestMatch = pageUrl === undefined ? 'exact' : 'page-url'
   const [{ result, documentId } = {}] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id, frameIds: [0] },
+    target: { tabId: active.tabId, frameIds: [0] },
     world: 'MAIN',
-    args: [{ pageUrl: request.pageUrl, urlContains: request.url, order: request.order ?? 'desc' }],
-    func: (query: { pageUrl?: string; urlContains?: string; order: 'asc' | 'desc' }) => {
+    args: [{ pageUrl, urlContains, order: request.order ?? 'desc' }],
+    func: (query: RequestListQuery) => {
       const records = (globalThis as typeof globalThis & Record<symbol, DocumentNetworkRecords | undefined>)
         [Symbol.for('copy-source-path-extension.network-records')]
       return {
@@ -93,8 +151,62 @@ async function listRequests(request: Partial<RequestsListRequest>) {
     },
   })
   if (!result || !documentId) return { ok: false as const, error: 'no-queryable-page' as const, message: 'The active page is unavailable.' }
-  const requests = result.rows.map((row) => ({ ...row, detailRef: `${documentId}:${row.id}` }))
-  return { ok: true as const, pageUrl: result.pageUrl, match: request.pageUrl ? 'page-url' as const : 'exact' as const, requests }
+  const requests = result.rows.map((row) => {
+    const detailRef = crypto.randomUUID()
+    detailReferences.set(detailRef, {
+      ...active, documentId, id: row.id, match, pageUrl: pageUrl ?? result.pageUrl, urlContains,
+    })
+    return { ...row, detailRef }
+  })
+  for (const ref of detailReferences.keys()) {
+    if (detailReferences.size <= DETAIL_REFERENCE_LIMIT) break
+    detailReferences.delete(ref)
+  }
+  return { ok: true as const, pageUrl: result.pageUrl, match, requests }
+}
+
+async function showRequest(request: Partial<RequestsShowRequest>) {
+  if (request.version !== PROTOCOL_VERSION) {
+    return { ok: false as const, error: 'protocol-version' as const, message: `Expected protocol version ${PROTOCOL_VERSION}.` }
+  }
+  if (typeof request.ref !== 'string' || request.ref.length === 0) {
+    return { ok: false as const, error: 'invalid-request' as const, message: 'A request reference is required.' }
+  }
+
+  const reference = detailReferences.get(request.ref)
+  if (!reference) return STALE_REFERENCE
+  const { tabId, windowId, documentId, id, match, pageUrl, urlContains } = reference
+  const isActive = async () => {
+    const active = await getActiveLocalTab()
+    return active?.tabId === tabId && active.windowId === windowId
+  }
+  if (!await isActive()) return STALE_REFERENCE
+  const result = await readRequestSnapshot({ tabId, documentIds: [documentId] }, id)
+  const entry = result?.entry
+  if (!result || !entry || entry.id !== id || entry.pageUrl !== pageUrl ||
+      !entry.url.toLowerCase().includes(urlContains) || (match === 'exact' && result.pageUrl !== pageUrl)) return STALE_REFERENCE
+  if (!await isActive() || !detailReferences.has(request.ref)) return STALE_REFERENCE
+
+  const headerStatus = Object.keys(entry.headers).length ? 'available' : 'none'
+  return {
+    ok: true as const,
+    pageUrl: result.pageUrl,
+    match,
+    request: {
+      ...entry,
+      detailRef: request.ref,
+      headers: { status: headerStatus, values: entry.headers },
+      request: describeBody(entry.request),
+      response: describeBody(entry.response),
+    } satisfies RequestDetails,
+  }
+}
+
+function describeBody(body: CapturedBody): RequestBody {
+  return typeof body === 'string' ? { status: body } : {
+    status: body.truncated ? 'truncated' : 'available',
+    text: body.text,
+  }
 }
 
 async function readPageSourcePath(tabId: number, pageUrl: string) {
@@ -223,17 +335,18 @@ async function readNetworkSnapshot(target: NetworkTarget, revision: number | nul
   return result
 }
 
-async function readNetworkRequest(target: NetworkTarget, id: number) {
+async function readRequestSnapshot(target: NetworkTarget, id: number) {
   const [{ result } = {}] = await chrome.scripting.executeScript({
     target,
     world: 'MAIN',
-    func: (requestId: number) => (
-      (globalThis as typeof globalThis & Record<symbol, ReadRequest | undefined>)
-        [Symbol.for('copy-source-path-extension.network-get')]?.(requestId)
-    ),
+    func: (requestId: number) => ({
+      pageUrl: location.href,
+      entry: (globalThis as typeof globalThis & Record<symbol, ReadRequest | undefined>)
+        [Symbol.for('copy-source-path-extension.network-get')]?.(requestId) ?? null,
+    }),
     args: [id],
   })
-  return result ?? null
+  return result
 }
 
 async function applyNetworkRules(target: NetworkTarget) {
@@ -281,7 +394,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message.type === 'clear') {
     operation = editNetworkRecords(target, { type: 'clear' })
   } else if (message.type === 'get' && Number.isSafeInteger(message.id) && message.id > 0) {
-    operation = readNetworkRequest(target, message.id)
+    operation = readRequestSnapshot(target, message.id).then((result) => result?.entry ?? null)
   } else if (message.type === 'copy' && typeof message.text === 'string' &&
              message.text.length <= 2 * 1024 * 1024) {
     operation = copyText(message.text)
@@ -301,6 +414,19 @@ chrome.runtime.onStartup.addListener(connectNativeHost)
 chrome.runtime.onInstalled.addListener(() => {
   createContextMenu()
   connectNativeHost()
+})
+
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  for (const [ref, reference] of detailReferences) {
+    if (reference.windowId === windowId && reference.tabId !== tabId) detailReferences.delete(ref)
+  }
+})
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return
+  for (const [ref, reference] of detailReferences) {
+    if (reference.windowId !== windowId) detailReferences.delete(ref)
+  }
 })
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {

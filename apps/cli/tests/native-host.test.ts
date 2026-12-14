@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   encodeNativeMessage,
+  MAX_NATIVE_HOST_MESSAGE_BYTES,
   PROTOCOL_VERSION,
+  type ExtensionMessage,
   type HealthRequest,
 } from '@fod/protocol'
 import { getHostSocketPath, runNativeHost } from '../src/host/native-host.ts'
@@ -183,6 +185,73 @@ test('fod requests list process reports protocol, page and connection errors as 
   }
 })
 
+test('fod requests show relays a list reference and returns one full record or a stale-reference error', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'fod-show-home-'))
+  const cwd = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
+  const command = [process.execPath, 'run', 'src/main.ts']
+  const child = Bun.spawn([...command, 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/'], {
+    cwd, env: { ...process.env, HOME: home },
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+  })
+  const send = (message: ExtensionMessage) => {
+    // These frames travel from Chrome to the host and have a higher limit than host output.
+    const body = Buffer.from(JSON.stringify(message))
+    const header = Buffer.alloc(4)
+    header.writeUInt32LE(body.length)
+    child.stdin.write(Buffer.concat([header, body]))
+    child.stdin.flush()
+  }
+  try {
+    await waitForSocket(getHostSocketPath(home))
+    const pageUrl = 'http://localhost/app?tab=one#top'
+    const summary = { id: 3, kind: 'fetch', method: 'POST', url: 'http://localhost/api/orders', status: 200,
+      pageUrl, startedAt: 20, detailRef: '203a1f92-fde7-448d-8c15-1cb8f13fa92a' } as const
+    const listed = captureProcess([...command, 'requests', 'list', '--json'], cwd, home)
+    const listMessage = await readNativeMessage(child.stdout)
+    assert.equal(listMessage.type, 'requests-list')
+    send({ ...listMessage, type: 'requests-list-result', ok: true, pageUrl, match: 'exact', requests: [summary] })
+    const listResult = await listed
+    assert.equal(listResult.exitCode, 0)
+    const { detailRef } = JSON.parse(listResult.stdout).requests[0]
+
+    const show = () => captureProcess([...command, 'requests', 'show', detailRef, '--json'], cwd, home)
+    const shown = show()
+    const showMessage = await readNativeMessage(child.stdout)
+    assert.deepEqual(showMessage, { version: PROTOCOL_VERSION, id: showMessage.id, type: 'requests-show', ref: summary.detailRef })
+    const body = '\0'.repeat(128 * 1024)
+    const details = {
+      ...summary,
+      headers: { status: 'available', values: { 'x-app': 'orders' } },
+      request: { status: 'available', text: body },
+      response: { status: 'truncated', text: body },
+    } as const
+    const success: ExtensionMessage = {
+      version: PROTOCOL_VERSION, id: showMessage.id, type: 'requests-show-result', ok: true, pageUrl, match: 'exact', request: details,
+    }
+    assert.ok(Buffer.byteLength(JSON.stringify(success)) > MAX_NATIVE_HOST_MESSAGE_BYTES)
+    send(success)
+    const showResult = await shown
+    assert.equal(showResult.exitCode, 0)
+    assert.deepEqual(JSON.parse(showResult.stdout), { pageUrl, match: 'exact', request: details })
+
+    const stale = show()
+    const staleMessage = await readNativeMessage(child.stdout)
+    send({ version: PROTOCOL_VERSION, id: staleMessage.id, type: 'requests-show-result', ok: false,
+      error: 'stale-reference', message: 'Run fod requests list --json again.' })
+    const staleResult = await stale
+    assert.equal(staleResult.exitCode, 1)
+    assert.deepEqual(JSON.parse(staleResult.stdout), { error: 'stale-reference', message: 'Run fod requests list --json again.' })
+
+    const invalid = await captureProcess([...command, 'requests', 'show', '--json'], cwd, home)
+    assert.equal(invalid.exitCode, 1)
+    assert.equal(JSON.parse(invalid.stdout).error, 'invalid-request')
+  } finally {
+    child.kill()
+    await child.exited
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('native host keeps health status and reports list delivery failures explicitly', async () => {
   const home = await mkdtemp(join(tmpdir(), 'fod-native-write-error-'))
   const input = new PassThrough() as unknown as NodeJS.ReadStream
@@ -242,6 +311,7 @@ async function readNativeMessage(stream: ReadableStream<Uint8Array>) {
     buffer = Buffer.concat([buffer, Buffer.from(value)])
     if (buffer.length < 4) continue
     const length = buffer.readUInt32LE(0)
+    assert.ok(length <= MAX_NATIVE_HOST_MESSAGE_BYTES)
     if (buffer.length < length + 4) continue
     reader.releaseLock()
     return JSON.parse(buffer.toString('utf8', 4, length + 4))

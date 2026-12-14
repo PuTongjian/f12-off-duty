@@ -6,10 +6,9 @@ import {
   encodeNativeMessage,
   isHealthResponse,
   isSocketRequest,
-  MAX_NATIVE_REQUEST_BYTES,
   PROTOCOL_VERSION,
   type HostMessage,
-  type RequestsListRequest,
+  type SocketRequest,
   type SocketResponse,
 } from '@fod/protocol'
 
@@ -20,7 +19,7 @@ type PendingRequest = {
   socket: Socket
   timer: ReturnType<typeof setTimeout>
   version: number
-  command: 'health' | 'requests-list'
+  command: Exclude<SocketRequest['command'], 'shutdown'>
 }
 
 type NativeHostOptions = {
@@ -102,7 +101,7 @@ export async function runNativeHost({
       })
       return
     }
-    if (!portConnected && value.command === 'requests-list') {
+    if (!portConnected && (value.command === 'requests-list' || value.command === 'requests-show')) {
       respond(socket, { version: PROTOCOL_VERSION, id: value.id, ok: false,
         error: 'extension-not-connected', message: 'The extension is not connected.' })
       return
@@ -143,7 +142,7 @@ export async function runNativeHost({
     try {
       if (value.command === 'health') {
         sendExtensionMessage({ version: value.version, id: value.id, type: 'health-check' })
-      } else {
+      } else if (value.command === 'requests-list') {
         sendExtensionMessage({
           version: value.version,
           id: value.id,
@@ -151,7 +150,9 @@ export async function runNativeHost({
           pageUrl: value.pageUrl,
           url: value.url,
           order: value.order ?? 'desc',
-        } satisfies RequestsListRequest)
+        })
+      } else {
+        sendExtensionMessage({ version: value.version, id: value.id, type: 'requests-show', ref: value.ref })
       }
     } catch {
       clearTimeout(timer)
@@ -196,10 +197,6 @@ export async function runNativeHost({
 
   function onInputData(chunk: Buffer) {
     inputBuffer = Buffer.concat([Buffer.from(inputBuffer), Buffer.from(chunk)])
-    if (inputBuffer.length > MAX_NATIVE_REQUEST_BYTES) {
-      stop()
-      return
-    }
     try {
       const decoded = decodeNativeMessages(inputBuffer)
       inputBuffer = decoded.remainder
@@ -212,29 +209,31 @@ export async function runNativeHost({
   function handleExtensionMessage(value: unknown) {
     if (!value || typeof value !== 'object' || typeof (value as { id?: unknown }).id !== 'string') return
     const responseMessage = value as Record<string, unknown>
-    if (responseMessage.type !== 'health-result' && responseMessage.type !== 'requests-list-result') return
-    const request = pending.get(responseMessage.id as string)
+    const id = responseMessage.id as string
+    const request = pending.get(id)
     if (!request) return
+    const expectedType = request.command === 'health' ? 'health-result' : `${request.command}-result`
+    if (responseMessage.type !== expectedType) return
     clearTimeout(request.timer)
-    pending.delete(responseMessage.id as string)
+    pending.delete(id)
     if (!Number.isSafeInteger(responseMessage.version) || responseMessage.version !== request.version) {
       respond(request.socket, {
         version: PROTOCOL_VERSION,
-        id: responseMessage.id as string,
+        id,
         ok: false,
         error: 'protocol-version',
         message: `Extension replied with protocol version ${responseMessage.version}.`,
       })
       return
     }
-    if (responseMessage.type === 'requests-list-result') {
+    if (request.command !== 'health') {
       respond(request.socket, value as SocketResponse)
       return
     }
     if (!isHealthResponse(value)) return
     const response: SocketResponse = {
       version: PROTOCOL_VERSION,
-      id: responseMessage.id as string,
+      id,
       ok: true,
       host: true,
       extensionConnected: value.extensionConnected,
