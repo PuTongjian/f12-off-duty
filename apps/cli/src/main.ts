@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { basename, isAbsolute } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import {
   PROTOCOL_VERSION,
   type SocketResponse,
@@ -53,10 +53,15 @@ async function setup(args: string[]) {
     throw new Error('Build the standalone fod executable before registering the native host.')
   }
 
+  const brewPrefix = Bun.spawnSync(['brew', '--prefix', 'fod'], { stdout: 'pipe', stderr: 'ignore' })
+  const brewPrefixPath = brewPrefix.stdout.toString().trim()
+  const brewExecutable = brewPrefix.exitCode === 0 && brewPrefixPath
+    ? join(brewPrefixPath, 'bin/fod')
+    : process.execPath
   const registration = await installHost({
     home: process.env.HOME ?? '',
     extensionId,
-    executablePath: process.execPath,
+    executablePath: brewExecutable,
   })
   console.log(`Registered ${NATIVE_HOST_NAME} at ${registration.path}`)
 }
