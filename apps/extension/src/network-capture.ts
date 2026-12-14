@@ -1,50 +1,76 @@
+import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, ReadSnapshot } from './network-types.ts'
+
 (() => {
   const snapshotKey = Symbol.for('copy-source-path-extension.network')
-  if (globalThis[snapshotKey]) return
+  const page = globalThis as typeof globalThis & Record<symbol, unknown>
+  if (page[snapshotKey]) return
 
   const ENTRY_LIMIT = 50
   const BODY_LIMIT = 128 * 1024
   const URL_LIMIT = 4096
-  const entries = new Map()
+  const entries = new Map<number, RequestEntry>()
   const encoder = new TextEncoder()
   const clone = globalThis.structuredClone
   let nextId = 0
   let revision = 0
-  let rules = { include: [], ignore: [] }
+  let rules: NetworkRules = { include: [], ignore: [] }
 
-  Object.defineProperty(globalThis, snapshotKey, {
-    value(selectedId, knownRevision) {
+  const records: DocumentNetworkRecords = {
+    list({ pageUrl, urlContains = '', order, knownRevision }) {
       if (knownRevision === revision) return { revision }
-      const rows = Array.from(entries.values()).reverse()
-      const selected = entries.get(selectedId) ?? rows[0] ?? null
-      return {
-        revision,
-        rows: rows.map(({ id, kind, method, url, status }) => ({ id, kind, method, url, status })),
-        selected: clone(selected),
-      }
+      const needle = urlContains.toLowerCase()
+      const rows = Array.from(entries.values())
+        .filter((entry) => (pageUrl === undefined || entry.pageUrl === pageUrl) && entry.url.toLowerCase().includes(needle))
+        .sort((left, right) => {
+          const timeDifference = left.startedAt - right.startedAt
+          return timeDifference === 0 ? left.id - right.id : (order === 'asc' ? timeDifference : -timeDifference)
+        })
+        .map(({ id, kind, method, url, pageUrl, startedAt, status }) => ({
+          id, kind, method, url, pageUrl, startedAt, status,
+        }))
+      return { revision, rows }
     },
+    remove(id) {
+      if (!entries.delete(id)) return false
+      revision++
+      return true
+    },
+    clear() {
+      if (entries.size === 0) return false
+      entries.clear()
+      revision++
+      return true
+    },
+  }
+  Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-records'), { value: records })
+
+  const snapshot: ReadSnapshot = (knownRevision) => {
+    return records.list({ order: 'desc', knownRevision: knownRevision ?? undefined })
+  }
+  Object.defineProperty(globalThis, snapshotKey, { value: snapshot })
+  Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-get'), {
+    value: (id: number) => clone(entries.get(id) ?? null),
   })
 
-  function matches(rule, url) {
+  function matches(rule: string, url: URL) {
     const value = rule.startsWith('/') ? url.pathname : url.href
     return rule.endsWith('*') ? value.startsWith(rule.slice(0, -1)) : value === rule
   }
 
-  function shouldCapture(url) {
+  function shouldCapture(url: URL) {
     return !rules.ignore.some((rule) => matches(rule, url)) &&
       (rules.include.length === 0 || rules.include.some((rule) => matches(rule, url)))
   }
 
   Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-rules'), {
-    value(settings) {
-      const isRuleList = (list) => Array.isArray(list) && list.every((rule) => typeof rule === 'string')
+    value(settings: Partial<NetworkRules> | null) {
+      const isRuleList = (list: unknown): list is string[] => Array.isArray(list) && list.every((rule) => typeof rule === 'string')
       if (!isRuleList(settings?.include) || !isRuleList(settings?.ignore)) return false
-      rules = settings
-      for (const [id, entry] of entries) {
+      rules = { include: settings.include, ignore: settings.ignore }
+      for (const entry of entries.values()) {
         try {
           if (shouldCapture(new URL(entry.url))) continue
-          entries.delete(id)
-          revision++
+          records.remove(entry.id)
         } catch {
           // A truncated URL may no longer be parseable.
         }
@@ -53,27 +79,37 @@
     },
   })
 
-  function start(kind, method, url) {
+  function start(kind: RequestEntry['kind'], method: string, url: URL, headers: Record<string, string> = {}) {
     if (!shouldCapture(url)) return
     const id = ++nextId
     entries.set(id, {
-      id, kind, method, url: url.href.slice(0, URL_LIMIT), status: null,
+      id,
+      kind,
+      method,
+      url: url.href.slice(0, URL_LIMIT),
+      pageUrl: location.href,
+      startedAt: Date.now(),
+      status: null,
+      headers,
       request: 'pending',
       response: 'pending',
     })
-    if (entries.size > ENTRY_LIMIT) entries.delete(entries.keys().next().value)
+    if (entries.size > ENTRY_LIMIT) {
+      const oldest = entries.keys().next()
+      if (!oldest.done) entries.delete(oldest.value)
+    }
     revision++
     return id
   }
 
-  function update(id, patch) {
+  function update(id: number, patch: Partial<RequestEntry>) {
     const entry = entries.get(id)
     if (!entry) return
     Object.assign(entry, patch)
     revision++
   }
 
-  function textBody(text) {
+  function textBody(text: string) {
     const bytes = encoder.encode(text.slice(0, BODY_LIMIT + 1))
     if (bytes.length <= BODY_LIMIT) return { text, truncated: false }
     return {
@@ -82,14 +118,15 @@
     }
   }
 
-  function isText(type) {
+  function isText(type: string | null) {
     const mime = type?.split(';', 1)[0].trim().toLowerCase()
     return !mime || (mime.startsWith('text/') && mime !== 'text/event-stream') ||
       /^application\/(?:[\w.-]+\+)?(?:json|xml)$/.test(mime) ||
       mime === 'application/x-www-form-urlencoded' || mime === 'application/javascript'
   }
 
-  async function readStream(stream, id) {
+  async function readStream(stream: ReadableStream<Uint8Array> | null, id: number): Promise<CapturedBody> {
+    if (!stream) return 'unavailable'
     const reader = stream.getReader()
     const decoder = new TextDecoder()
     let size = 0
@@ -116,7 +153,7 @@
     }
   }
 
-  function recordBody(id, field, read) {
+  function recordBody(id: number, field: 'request' | 'response', read: () => CapturedBody | Promise<CapturedBody>) {
     try {
       const body = read()
       if (body instanceof Promise) {
@@ -132,7 +169,7 @@
     }
   }
 
-  function readRequestValue(body, id) {
+  function readRequestValue(body: unknown, id: number): CapturedBody | Promise<CapturedBody> {
     if (body == null) return 'none'
     if (typeof body === 'string') return textBody(body)
     if (body instanceof URLSearchParams) return textBody(body.toString())
@@ -147,7 +184,7 @@
     return 'unsupported'
   }
 
-  function readFetchRequest(request, init, method, id) {
+  function readFetchRequest(request: Request | null, init: RequestInit | undefined, method: string, id: number) {
     if (method === 'GET' || method === 'HEAD') return 'none'
     if (init?.body != null) return readRequestValue(init.body, id)
     if (!request?.body) return 'none'
@@ -156,19 +193,22 @@
   }
 
   const originalFetch = globalThis.fetch
-  globalThis.fetch = function fetch(input, init) {
-    let id
+  globalThis.fetch = function fetch(this: typeof globalThis, input: RequestInfo | URL, init?: RequestInit) {
+    let id: number | undefined
     try {
-      const request = input instanceof Request ? input : null
+      const isRequest = input instanceof Request
+      const request = isRequest ? input : null
       const method = String(init?.method ?? request?.method ?? 'GET').toUpperCase()
-      const url = new URL(request?.url ?? input, document.baseURI)
-      id = start('fetch', method, url)
-      if (id !== undefined) recordBody(id, 'request', () => readFetchRequest(request, init, method, id))
+      const url = new URL(isRequest ? input.url : input, document.baseURI)
+      const headers = Object.fromEntries(new Headers(init?.headers ?? request?.headers).entries())
+      id = start('fetch', method, url, headers)
+      const requestId = id
+      if (requestId !== undefined) recordBody(requestId, 'request', () => readFetchRequest(request, init, method, requestId))
     } catch {
       // Leave native fetch responsible for processing invalid arguments.
     }
 
-    const result = originalFetch.apply(this, arguments)
+    const result: Promise<Response> = Reflect.apply(originalFetch, this, arguments)
     if (id === undefined) return result
     void result.then(
       (response) => {
@@ -186,33 +226,51 @@
     return result
   }
 
-  const xhrRequests = new WeakMap()
+  const xhrRequests = new WeakMap<XMLHttpRequest, {
+    method: string
+    url: URL
+    headers: Array<[string, string]>
+    cancel?: (() => void) | null
+  }>()
   const xhr = XMLHttpRequest.prototype
   const originalOpen = xhr.open
   const originalSend = xhr.send
+  const originalSetRequestHeader = xhr.setRequestHeader
 
-  xhr.open = function open(method, url) {
-    originalOpen.apply(this, arguments)
+  xhr.open = function open(this: XMLHttpRequest, method: string, url: string | URL) {
+    Reflect.apply(originalOpen, this, arguments)
     xhrRequests.get(this)?.cancel?.()
     try {
       xhrRequests.set(this, {
         method: String(method).toUpperCase(),
         url: new URL(url, document.baseURI),
+        headers: [],
       })
     } catch {
       xhrRequests.delete(this)
     }
   }
 
-  xhr.send = function send(body) {
+  xhr.setRequestHeader = function setRequestHeader(this: XMLHttpRequest, name: string, value: string) {
+    const result = Reflect.apply(originalSetRequestHeader, this, arguments)
+    const request = xhrRequests.get(this)
+    if (request) request.headers.push([String(name).toLowerCase(), String(value)])
+    return result
+  }
+
+  xhr.send = function send(this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
     const request = xhrRequests.get(this)
     if (!request || request.cancel || this.readyState !== XMLHttpRequest.OPENED) {
-      return originalSend.apply(this, arguments)
+      return Reflect.apply(originalSend, this, arguments)
     }
 
     const { method, url } = request
-    const id = start('xhr', method, url)
-    if (id === undefined) return originalSend.apply(this, arguments)
+    const headers: Record<string, string> = {}
+    for (const [name, value] of request.headers) {
+      headers[name] = headers[name] ? `${headers[name]}, ${value}` : value
+    }
+    const id = start('xhr', method, url, headers)
+    if (id === undefined) return Reflect.apply(originalSend, this, arguments)
     recordBody(id, 'request', () => (
       method === 'GET' || method === 'HEAD' ? 'none' : readRequestValue(body, id)
     ))
@@ -251,7 +309,7 @@
 
     this.addEventListener('loadend', finish, { once: true })
     try {
-      return originalSend.apply(this, arguments)
+      return Reflect.apply(originalSend, this, arguments)
     } catch (error) {
       request.cancel?.()
       throw error

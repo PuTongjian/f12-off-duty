@@ -1,0 +1,83 @@
+:root {
+  --shell-sheet: #171717;
+  --shell-ink: #fafafa;
+  --shell-ink-soft: #a3a3a3;
+  --shell-line: rgb(255 255 255 / 10%);
+  --shell-tint: #262626;
+  color-scheme: dark;
+  background: #101010;
+  color: var(--shell-ink);
+  font: 13px/1.5 Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; padding: clamp(12px, 5vw, 48px); }
+h1, p { margin: 0; overflow-wrap: anywhere; }
+
+main {
+  width: min(100%, 640px);
+  margin-inline: auto;
+  border: 1px solid var(--shell-line);
+  border-radius: 22px;
+  background: var(--shell-sheet);
+  box-shadow: 0 16px 48px #0008;
+}
+
+.heading {
+  display: flex;
+  min-height: 52px;
+  align-items: center;
+  border-bottom: 1px solid var(--shell-line);
+  padding: 8px 16px;
+}
+
+.heading h1 { font-size: 14px; font-weight: 550; }
+.fields { display: grid; gap: 16px; padding: 16px; }
+.fields p { color: var(--shell-ink-soft); }
+.fields code, textarea { font-family: ui-monospace, monospace; }
+.fields code { color: var(--shell-ink); }
+.field { display: grid; gap: 4px; min-width: 0; }
+.field label { font-weight: 550; }
+
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 80px;
+  margin-top: 4px;
+  border: 1px solid var(--shell-line);
+  border-radius: 12px;
+  background: var(--shell-tint);
+  padding: 10px 12px;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  border-top: 1px solid var(--shell-line);
+  padding: 8px 16px;
+}
+
+.actions p { flex: 1 1 120px; color: var(--shell-ink-soft); }
+.actions p[data-error="true"] { color: #fda4af; }
+
+button {
+  min-height: 36px;
+  margin-inline-start: auto;
+  border: 0;
+  border-radius: 999px;
+  background: var(--shell-tint);
+  padding: 0 12px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { background: #383838; }
+button:disabled, textarea:disabled { opacity: .5; cursor: default; }
+:is(button, textarea):focus-visible { outline: 2px solid #19cbbb; outline-offset: 2px; }

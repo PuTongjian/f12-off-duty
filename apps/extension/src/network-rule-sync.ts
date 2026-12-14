@@ -1,4 +1,10 @@
-let networkRulesReady = Promise.resolve()
+export {}
+
+declare global {
+  var fodNetworkRules: { readonly ready: Promise<boolean>; sync: () => Promise<boolean> }
+}
+
+let networkRulesReady = Promise.resolve(true)
 
 function syncNetworkRules() {
   networkRulesReady = networkRulesReady.then(async () => {
@@ -12,4 +18,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.networkRules) syncNetworkRules()
 })
 
+globalThis.fodNetworkRules = {
+  get ready() { return networkRulesReady },
+  sync: syncNetworkRules,
+}
 syncNetworkRules()

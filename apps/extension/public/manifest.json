@@ -10,7 +10,8 @@
     "offscreen",
     "clipboardWrite",
     "scripting",
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
   "options_ui": {
     "page": "options.html",
@@ -31,8 +32,14 @@
     },
     {
       "matches": ["http://localhost/*", "http://127.0.0.1/*"],
-      "js": ["network-panel-style.js", "network-panel.js"],
+      "js": ["network-panel.js"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["network-panel-app.js", "network-panel.css"],
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"]
     }
   ],
   "background": {

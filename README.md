@@ -11,9 +11,18 @@ A tiny Chrome extension for debugging localhost right on the page.
 
 ## Get started
 
-1. Open `chrome://extensions` in Chrome 116+ and enable **Developer mode**.
-2. Click **Load unpacked** and select this folder.
-3. Reload your app on `http://localhost` or `http://127.0.0.1` and click **网络** (Network) in the bottom-right corner.
+1. Install Bun 1.4.2 or later, then run `bun install` and `bun run build` from the repository root.
+2. Open `chrome://extensions` in Chrome 116+ and enable **Developer mode**.
+3. Click **Load unpacked** and select `apps/extension/dist`.
+4. Reload your app on `http://localhost` or `http://127.0.0.1` and click **网络** (Network) in the bottom-right corner.
+
+## Install the native host
+
+Install Homebrew and run `bun run cli:install --extension-id <chrome-extension-id>` from this repository. Find the extension ID at `chrome://extensions`. The command installs `fod` and pairs it with Chrome. Run `bun run cli:update` to update it, then `bun run cli:uninstall` to remove it.
+
+To manage Homebrew directly, run `brew tap PuTongjian/fod https://github.com/PuTongjian/f12-off-duty.git` and `brew install PuTongjian/fod/fod`, then pair it with `fod setup --extension-id <chrome-extension-id>`. Check the connection with `fod doctor`. Run `fod unsetup` before uninstalling the formula.
+
+For development, run `bun run dev` to rebuild after source changes, then reload the extension and the page. Run `bun run typecheck` and `bun test` to check your changes.
 
 Captures live in page memory and reset on reload. Each body is capped at 128 KiB.
 

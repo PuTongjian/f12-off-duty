@@ -1,0 +1,22 @@
+{
+  "name": "@fod/extension",
+  "private": true,
+  "scripts": {
+    "build": "bun build.ts",
+    "dev": "bun build.ts --watch",
+    "typecheck": "bun x --bun tsc -p tsconfig.json && bun x --bun tsc -p tsconfig.tools.json"
+  },
+  "dependencies": {
+    "@fod/protocol": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "@types/chrome": "0.3.10",
+    "@types/react": "19",
+    "@types/react-dom": "19",
+    "happy-dom": "21.0.4",
+    "typescript": "5.9.3"
+  }
+}

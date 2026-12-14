@@ -1,0 +1,7 @@
+{
+  "name": "@fod/protocol",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}
