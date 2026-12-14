@@ -6,6 +6,9 @@
     "dev": "bun build.ts --watch",
     "typecheck": "bun x --bun tsc -p tsconfig.json && bun x --bun tsc -p tsconfig.tools.json"
   },
+  "dependencies": {
+    "@fod/protocol": "workspace:*"
+  },
   "devDependencies": {
     "@types/bun": "1.4.2",
     "@types/chrome": "0.3.10",

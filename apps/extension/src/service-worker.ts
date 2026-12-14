@@ -1,4 +1,5 @@
 import { readNetworkRules } from './network-rules.ts'
+import { PROTOCOL_VERSION, type HealthRequest } from '@fod/protocol'
 import type { NetworkRules, ReadSnapshot, SetRules } from './network-types.ts'
 
 type NetworkTarget = chrome.scripting.InjectionTarget & { documentIds: [string] }
@@ -11,9 +12,52 @@ type VueRoot = Element & {
 }
 
 const MENU_ID = 'copy-current-source-path'
+const NATIVE_HOST_NAME = 'com.f12offduty.host'
 const HOST_PATTERNS = ['http://localhost/*', 'http://127.0.0.1/*']
 
 let offscreenCreation: Promise<void> | undefined
+let nativePort: chrome.runtime.Port | undefined
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+let reconnectDelay = 250
+
+function connectNativeHost() {
+  if (nativePort || reconnectTimer) return
+  try {
+    const port = chrome.runtime.connectNative(NATIVE_HOST_NAME)
+    nativePort = port
+    port.onMessage.addListener((message: unknown) => {
+      if (!message || typeof message !== 'object') return
+      const request = message as Partial<HealthRequest>
+      if (request.type !== 'health-check' || typeof request.id !== 'string') return
+      reconnectDelay = 250
+      port.postMessage({
+        version: PROTOCOL_VERSION,
+        id: request.id,
+        type: 'health-result',
+        host: true,
+        extensionConnected: true,
+        extensionVersion: chrome.runtime.getManifest().version,
+      })
+    })
+    port.onDisconnect.addListener(() => {
+      if (nativePort !== port) return
+      nativePort = undefined
+      if (reconnectTimer) return
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined
+        connectNativeHost()
+      }, reconnectDelay)
+      reconnectDelay = Math.min(reconnectDelay * 2, 5000)
+    })
+  } catch {
+    if (reconnectTimer) return
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined
+      connectNativeHost()
+    }, reconnectDelay)
+    reconnectDelay = Math.min(reconnectDelay * 2, 5000)
+  }
+}
 
 async function readPageSourcePath(tabId: number, pageUrl: string) {
   try {
@@ -160,6 +204,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sender.tab?.id === undefined || !sender.documentId ||
       !/^http:\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/.test(sender.url ?? '')) return false
 
+  connectNativeHost()
   const target: NetworkTarget = { tabId: sender.tab.id, documentIds: [sender.documentId] }
   let operation: Promise<unknown>
   if (message.type === 'snapshot' &&
@@ -181,7 +226,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true
 })
 
-chrome.runtime.onInstalled.addListener(createContextMenu)
+chrome.runtime.onStartup.addListener(connectNativeHost)
+chrome.runtime.onInstalled.addListener(() => {
+  createContextMenu()
+  connectNativeHost()
+})
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== MENU_ID || tab?.id === undefined) return

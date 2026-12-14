@@ -21,6 +21,7 @@ test('copy menu copies the page component path or shows why it failed', async ()
     runtime: {
       getURL: (path: string) => path,
       onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
       onMessage: { addListener() {} },
       ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' },
       getContexts: async () => [{}],

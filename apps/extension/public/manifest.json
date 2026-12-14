@@ -10,7 +10,8 @@
     "offscreen",
     "clipboardWrite",
     "scripting",
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
   "options_ui": {
     "page": "options.html",
