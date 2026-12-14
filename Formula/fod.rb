@@ -7,9 +7,9 @@ class Fod < Formula
 
   arch = Hardware::CPU.arm? ? "arm64" : "x64"
   checksum = if Hardware::CPU.arm?
-    "a9efc66992225cb98e25f10c44b36e2b02d6a15174cafe1f4364d0e33aed9f8a"
+    "6090602e19931a7d7717b387f0a94dde02b0b243c3018ac9dbe24753cb67fd9b"
   else
-    "3da44c35025c806d27c3c34b8644fcb70addbd5108ea2882fb5e6e73ad28d143"
+    "0b2c1caad8afa86f475a65ee2c60c9e8d192ec959b1c168e94d35caf9f472e72"
   end
   url "https://github.com/PuTongjian/f12-off-duty/releases/download/v0.1.0/fod-darwin-#{arch}.tar.gz"
   version "0.1.0"

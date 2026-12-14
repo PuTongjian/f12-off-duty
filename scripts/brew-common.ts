@@ -16,6 +16,11 @@ export function requireSuccess(command: string, args: string[]) {
   }
 }
 
+export function trustFormula(formula: string) {
+  const support = run('brew', ['help', 'trust'], { capture: true })
+  if (support.status === 0) requireSuccess('brew', ['trust', '--formula', formula])
+}
+
 export function extensionIdFromRegistration(registration: unknown) {
   const origins = (registration as { allowed_origins?: unknown } | null)?.allowed_origins
   const origin = Array.isArray(origins) ? origins[0] : undefined

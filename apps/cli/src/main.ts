@@ -19,6 +19,10 @@ import {
 async function main() {
   const args = process.argv.slice(1)
   if (args[0] === import.meta.filename) args.shift()
+  if (args[0] === '--version' || args[0] === '-v') {
+    console.log(cliVersion())
+    return
+  }
   if (/^chrome-extension:\/\//.test(args[0] ?? '')) {
     await runNativeHost({
       home: process.env.HOME ?? '',
@@ -182,6 +186,7 @@ async function doctor(json: boolean) {
     registration: registered,
     host: hostResponse?.ok === true,
     extension: hostResponse?.ok === true && 'extensionConnected' in hostResponse && hostResponse.extensionConnected,
+    hostVersion: hostResponse?.ok === true && 'hostVersion' in hostResponse ? hostResponse.hostVersion : undefined,
     protocolVersion: hostResponse?.ok ? hostResponse.version : undefined,
     error: socketError,
   }
@@ -191,14 +196,21 @@ async function doctor(json: boolean) {
     console.log(`Chrome registration: ${result.registration ? 'ok' : 'missing'}`)
     console.log(`Native host: ${result.host ? 'connected' : socketError ?? 'not running'}`)
     console.log(`Extension: ${result.extension ? 'connected' : 'not connected'}`)
+    console.log(`Host version: ${result.hostVersion ?? 'unavailable'}`)
     console.log(`Protocol: ${result.protocolVersion ?? 'unavailable'}`)
   }
   if (!result.registration || !result.host || !result.extension) process.exitCode = 1
 }
 
 function printUsage() {
-  console.error('Usage: fod <setup|unsetup|doctor|requests list|requests show>')
+  console.error('Usage: fod [--version] <setup|unsetup|doctor|requests list|requests show>')
 }
+
+function cliVersion() {
+  return typeof FOD_VERSION === 'string' ? FOD_VERSION : 'development'
+}
+
+declare const FOD_VERSION: string
 
 void main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error))

@@ -17,7 +17,8 @@ const checksums = new Map<string, string>()
 for (const architecture of ['arm64', 'x64'] as const) {
   const executable = join(outputDirectory, `fod-darwin-${architecture}`)
   requireSuccess('bun', [
-    'build', '--compile', `--target=bun-darwin-${architecture}`, join(root, 'apps/cli/src/main.ts'),
+    'build', '--compile', `--target=bun-darwin-${architecture}`, '--define',
+    `FOD_VERSION=${JSON.stringify(version)}`, join(root, 'apps/cli/src/main.ts'),
     '--outfile', executable,
   ])
   await chmod(executable, 0o755)

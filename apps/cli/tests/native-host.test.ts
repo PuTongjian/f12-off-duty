@@ -62,6 +62,7 @@ test('fod native host relays health requests, reports versions and times out', a
       ok: true,
       host: true,
       extensionConnected: true,
+      hostVersion: 'development',
       extensionVersion: '1.1.0',
     })
 
@@ -283,6 +284,13 @@ test('native host keeps health status and reports list delivery failures explici
     input.destroy()
     await rm(home, { recursive: true, force: true })
   }
+})
+
+test('fod reports its compiled CLI version', () => {
+  const cliDirectory = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
+  const result = Bun.spawnSync([process.execPath, 'run', 'src/main.ts', '--version'], { cwd: cliDirectory })
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.stdout.toString().trim(), 'development')
 })
 
 async function captureProcess(command: string[], cwd: string, home: string) {

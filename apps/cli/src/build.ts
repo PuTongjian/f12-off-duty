@@ -7,6 +7,8 @@ const result = Bun.spawnSync([
   process.execPath,
   'build',
   '--compile',
+  '--define',
+  'FOD_VERSION="development"',
   join(import.meta.dir, 'main.ts'),
   '--outfile',
   output,

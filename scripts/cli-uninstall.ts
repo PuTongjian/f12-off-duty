@@ -7,9 +7,14 @@ const registrationPath = join(
   homedir(),
   'Library/Application Support/Google/Chrome/NativeMessagingHosts/com.f12offduty.host.json',
 )
-const fodAvailable = run('brew', ['list', '--versions', 'fod'], { capture: true }).status === 0
+const installed = run('brew', ['list', '--versions', 'fod'], { capture: true })
+const fodAvailable = installed.status === 0 && installed.stdout.trim().length > 0
 if (fodAvailable) {
-  requireSuccess('fod', ['unsetup'])
+  const versions = installed.stdout.trim().split(/\s+/).slice(1)
+  const cellar = run('brew', ['--cellar', 'fod'], { capture: true })
+  if (cellar.status !== 0 || versions.length === 0) throw new Error('Could not locate the installed fod binary.')
+  const executablePath = join(cellar.stdout.trim(), versions.at(-1)!, 'bin/fod')
+  requireSuccess(executablePath, ['unsetup'])
 } else {
   try {
     const registration = JSON.parse(await readFile(registrationPath, 'utf8')) as { name?: unknown }
@@ -19,4 +24,4 @@ if (fodAvailable) {
   }
 }
 
-if (fodAvailable) requireSuccess('brew', ['uninstall', 'fod'])
+if (fodAvailable) requireSuccess('brew', ['uninstall', '--force', 'fod'])

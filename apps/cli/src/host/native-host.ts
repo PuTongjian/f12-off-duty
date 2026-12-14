@@ -15,6 +15,12 @@ import {
 const REQUEST_TIMEOUT_MS = Number(process.env.FOD_NATIVE_REQUEST_TIMEOUT_MS) || 1500
 const SOCKET_REQUEST_LIMIT = 1024 * 1024
 
+declare const FOD_VERSION: string
+
+function hostVersion() {
+  return typeof FOD_VERSION === 'string' ? FOD_VERSION : 'development'
+}
+
 type PendingRequest = {
   socket: Socket
   timer: ReturnType<typeof setTimeout>
@@ -127,6 +133,7 @@ export async function runNativeHost({
         ok: true,
         host: true,
         extensionConnected: false,
+        hostVersion: hostVersion(),
       })
       return
     }
@@ -158,7 +165,8 @@ export async function runNativeHost({
       clearTimeout(timer)
       pending.delete(value.id)
       respond(socket, value.command === 'health'
-        ? { version: PROTOCOL_VERSION, id: value.id, ok: true, host: true, extensionConnected: false }
+        ? { version: PROTOCOL_VERSION, id: value.id, ok: true, host: true, extensionConnected: false,
+            hostVersion: hostVersion() }
         : { version: PROTOCOL_VERSION, id: value.id, ok: false,
             error: 'extension-not-connected', message: 'Could not send the request to the extension.' })
     }
@@ -238,6 +246,7 @@ export async function runNativeHost({
       host: true,
       extensionConnected: value.extensionConnected,
       extensionVersion: value.extensionVersion,
+      hostVersion: hostVersion(),
     }
     respond(request.socket, response)
   }
@@ -253,7 +262,8 @@ export async function runNativeHost({
     for (const [id, request] of pending) {
       clearTimeout(request.timer)
       respond(request.socket, request.command === 'health'
-        ? { version: PROTOCOL_VERSION, id, ok: true, host: true, extensionConnected: false }
+        ? { version: PROTOCOL_VERSION, id, ok: true, host: true, extensionConnected: false,
+            hostVersion: hostVersion() }
         : { version: PROTOCOL_VERSION, id, ok: false,
             error: 'extension-not-connected', message: 'The extension disconnected before answering the request.' })
     }

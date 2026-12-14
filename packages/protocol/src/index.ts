@@ -50,6 +50,7 @@ export type RequestsShowRequest = VersionedMessage<'requests-show'> & { ref: str
 export type HealthResponse = VersionedMessage<'health-result'> & {
   host: true
   extensionConnected: boolean
+  hostVersion?: string
   extensionVersion?: string
 }
 
@@ -94,6 +95,7 @@ export type SocketResponse =
       ok: true
       host: true
       extensionConnected: boolean
+      hostVersion?: string
       extensionVersion?: string
       shutdown?: true
     }
