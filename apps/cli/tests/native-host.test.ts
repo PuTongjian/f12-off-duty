@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createServer } from 'node:net'
+import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
@@ -10,7 +11,7 @@ import {
   PROTOCOL_VERSION,
   type HealthRequest,
 } from '@fod/protocol'
-import { getHostSocketPath } from '../src/host/native-host.ts'
+import { getHostSocketPath, runNativeHost } from '../src/host/native-host.ts'
 import { requestHost } from '../src/host/socket-client.ts'
 import { installHost } from '../src/install/chrome-host.ts'
 
@@ -179,6 +180,39 @@ test('fod requests list process reports protocol, page and connection errors as 
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await rm(home, { recursive: true, force: true })
     }
+  }
+})
+
+test('native host keeps health status and reports list delivery failures explicitly', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'fod-native-write-error-'))
+  const input = new PassThrough() as unknown as NodeJS.ReadStream
+  const output = { write() { throw new Error('native output is closed') } } as unknown as NodeJS.WritableStream
+  const host = await runNativeHost({
+    home,
+    extensionOrigin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/',
+    input,
+    output,
+  })
+
+  try {
+    const listResponse = await requestHost({
+      home,
+      request: { version: PROTOCOL_VERSION, id: 'list-write-error', command: 'requests-list' },
+    })
+    assert.equal(listResponse.ok, false)
+    assert.equal(listResponse.error, 'extension-not-connected')
+
+    const healthResponse = await requestHost({
+      home,
+      request: { version: PROTOCOL_VERSION, id: 'health-write-error', command: 'health' },
+    })
+    assert.equal(healthResponse.ok, true)
+    assert.equal('host' in healthResponse && healthResponse.host, true)
+    assert.equal('extensionConnected' in healthResponse && healthResponse.extensionConnected, false)
+  } finally {
+    host.stop()
+    input.destroy()
+    await rm(home, { recursive: true, force: true })
   }
 })
 

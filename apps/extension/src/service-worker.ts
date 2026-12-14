@@ -1,5 +1,5 @@
 import { readNetworkRules } from './network-rules.ts'
-import { PROTOCOL_VERSION, type HealthRequest, type RequestsListRequest, type RequestSummary } from '@fod/protocol'
+import { PROTOCOL_VERSION, type HealthRequest, type RequestsListRequest } from '@fod/protocol'
 import type { DocumentNetworkRecords, NetworkRecordEdit, NetworkRules, ReadRequest, ReadSnapshot, SetRules } from './network-types.ts'
 
 type NetworkTarget = chrome.scripting.InjectionTarget & { documentIds: [string] }
@@ -78,19 +78,22 @@ async function listRequests(request: Partial<RequestsListRequest>) {
   const [{ result, documentId } = {}] = await chrome.scripting.executeScript({
     target: { tabId: tab.id, frameIds: [0] },
     world: 'MAIN',
-    func: () => {
-      const snapshot = (globalThis as typeof globalThis & Record<symbol, ((id: number | null, revision: number | null) => { rows?: RequestSummary[] }) | undefined>)
-        [Symbol.for('copy-source-path-extension.network')]
-      return { pageUrl: location.href, rows: snapshot?.(null, null).rows ?? [] }
+    args: [{ pageUrl: request.pageUrl, urlContains: request.url, order: request.order ?? 'desc' }],
+    func: (query: { pageUrl?: string; urlContains?: string; order: 'asc' | 'desc' }) => {
+      const records = (globalThis as typeof globalThis & Record<symbol, DocumentNetworkRecords | undefined>)
+        [Symbol.for('copy-source-path-extension.network-records')]
+      return {
+        pageUrl: location.href,
+        rows: records?.list({
+          pageUrl: query.pageUrl ?? location.href,
+          urlContains: query.urlContains,
+          order: query.order,
+        }).rows ?? [],
+      }
     },
   })
   if (!result || !documentId) return { ok: false as const, error: 'no-queryable-page' as const, message: 'The active page is unavailable.' }
-  const pageUrl = request.pageUrl ?? result.pageUrl
-  const ascending = request.order === 'asc'
-  const requests = result.rows.filter((row) => row.pageUrl === pageUrl &&
-    (!request.url || row.url.toLowerCase().includes(request.url.toLowerCase())))
-    .sort((left, right) => (left.startedAt - right.startedAt || left.id - right.id) * (ascending ? 1 : -1))
-    .map((row) => ({ ...row, detailRef: `${documentId}:${row.id}` }))
+  const requests = result.rows.map((row) => ({ ...row, detailRef: `${documentId}:${row.id}` }))
   return { ok: true as const, pageUrl: result.pageUrl, match: request.pageUrl ? 'page-url' as const : 'exact' as const, requests }
 }
 

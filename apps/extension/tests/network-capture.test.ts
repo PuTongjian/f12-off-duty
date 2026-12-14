@@ -101,7 +101,7 @@ test('document record queries order tied starts by ID and match only the request
   context.fetch('/second')
 
   const descending = records.list({ order: 'desc' })
-  assert.deepEqual(Array.from(descending.rows ?? [], (row) => row.id), [2, 1])
+  assert.deepEqual(Array.from(descending.rows ?? [], (row) => row.id), [1, 2])
   const ascending = records.list({ order: 'asc' })
   assert.deepEqual(Array.from(ascending.rows ?? [], (row) => row.id), [1, 2])
   assert.equal(ascending.rows?.[0]?.startedAt, ascending.rows?.[1]?.startedAt)

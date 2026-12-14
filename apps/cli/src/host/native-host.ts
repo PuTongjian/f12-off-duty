@@ -20,6 +20,7 @@ type PendingRequest = {
   socket: Socket
   timer: ReturnType<typeof setTimeout>
   version: number
+  command: 'health' | 'requests-list'
 }
 
 type NativeHostOptions = {
@@ -101,7 +102,7 @@ export async function runNativeHost({
       })
       return
     }
-    if (!portConnected) {
+    if (!portConnected && value.command === 'requests-list') {
       respond(socket, { version: PROTOCOL_VERSION, id: value.id, ok: false,
         error: 'extension-not-connected', message: 'The extension is not connected.' })
       return
@@ -120,8 +121,19 @@ export async function runNativeHost({
       return
     }
 
+    if (!portConnected) {
+      respond(socket, {
+        version: PROTOCOL_VERSION,
+        id: value.id,
+        ok: true,
+        host: true,
+        extensionConnected: false,
+      })
+      return
+    }
+
     const timer = setTimeout(() => expireRequest(value.id), REQUEST_TIMEOUT_MS)
-    pending.set(value.id, { socket, timer, version: value.version })
+    pending.set(value.id, { socket, timer, version: value.version, command: value.command })
     socket.once('close', () => {
       const request = pending.get(value.id)
       if (!request) return
@@ -144,13 +156,10 @@ export async function runNativeHost({
     } catch {
       clearTimeout(timer)
       pending.delete(value.id)
-      respond(socket, {
-        version: PROTOCOL_VERSION,
-        id: value.id,
-        ok: true,
-        host: true,
-        extensionConnected: false,
-      })
+      respond(socket, value.command === 'health'
+        ? { version: PROTOCOL_VERSION, id: value.id, ok: true, host: true, extensionConnected: false }
+        : { version: PROTOCOL_VERSION, id: value.id, ok: false,
+            error: 'extension-not-connected', message: 'Could not send the request to the extension.' })
     }
   }
 
@@ -244,13 +253,10 @@ export async function runNativeHost({
     portConnected = false
     for (const [id, request] of pending) {
       clearTimeout(request.timer)
-      respond(request.socket, {
-        version: PROTOCOL_VERSION,
-        id,
-        ok: false,
-        error: 'extension-not-connected',
-        message: 'The extension disconnected before answering the request.',
-      })
+      respond(request.socket, request.command === 'health'
+        ? { version: PROTOCOL_VERSION, id, ok: true, host: true, extensionConnected: false }
+        : { version: PROTOCOL_VERSION, id, ok: false,
+            error: 'extension-not-connected', message: 'The extension disconnected before answering the request.' })
     }
     pending.clear()
     input.removeListener('data', onInputData)

@@ -19,10 +19,12 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
     list({ pageUrl, urlContains = '', order, knownRevision }) {
       if (knownRevision === revision) return { revision }
       const needle = urlContains.toLowerCase()
-      const direction = order === 'asc' ? 1 : -1
       const rows = Array.from(entries.values())
         .filter((entry) => (pageUrl === undefined || entry.pageUrl === pageUrl) && entry.url.toLowerCase().includes(needle))
-        .sort((left, right) => direction * (left.startedAt - right.startedAt || left.id - right.id))
+        .sort((left, right) => {
+          const timeDifference = left.startedAt - right.startedAt
+          return timeDifference === 0 ? left.id - right.id : (order === 'asc' ? timeDifference : -timeDifference)
+        })
         .map(({ id, kind, method, url, pageUrl, startedAt, status }) => ({
           id, kind, method, url, pageUrl, startedAt, status,
         }))

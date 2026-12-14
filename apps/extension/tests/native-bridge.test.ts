@@ -102,14 +102,28 @@ test('requests list resolves the focused active page and filters retained route 
     },
     windows: { async getLastFocused() { return { id: 8 } } },
     tabs: { async query(options: unknown) { assert.equal(JSON.stringify(options), JSON.stringify({ active: true, windowId: 8 })); return [{ id: 17, url: location.href }] } },
-    scripting: { async executeScript(options: { target: unknown; world: string }) {
+    scripting: { async executeScript(options: { target: unknown; world: string; args: unknown[]; func: (query: { pageUrl?: string; urlContains?: string; order: 'asc' | 'desc' }) => unknown }) {
       assert.equal(JSON.stringify(options.target), JSON.stringify({ tabId: 17, frameIds: [0] }))
       assert.equal(options.world, 'MAIN')
-      return [{ documentId: 'document-17', result: { pageUrl: location.href, rows } }]
+      return [{ documentId: 'document-17', result: options.func(options.args[0] as { pageUrl?: string; urlContains?: string; order: 'asc' | 'desc' }) }]
     } },
     contextMenus: { removeAll(callback: () => void) { callback() }, create() {}, onClicked: { addListener() {} } },
   }
-  runInNewContext(await bundle('service-worker', 'esm'), { chrome, console, setTimeout: () => 1 })
+  const context = { chrome, console, location, setTimeout: () => 1 }
+  Object.defineProperty(context, Symbol.for('copy-source-path-extension.network-records'), {
+    value: {
+      list(query: { pageUrl?: string; urlContains?: string; order: 'asc' | 'desc' }) {
+        const filtered = rows.filter((row) => row.pageUrl === query.pageUrl &&
+          row.url.toLowerCase().includes((query.urlContains ?? '').toLowerCase()))
+        filtered.sort((left, right) => {
+          const timeDifference = left.startedAt - right.startedAt
+          return timeDifference === 0 ? left.id - right.id : query.order === 'asc' ? timeDifference : -timeDifference
+        })
+        return { revision: 1, rows: filtered }
+      },
+    },
+  })
+  runInNewContext(await bundle('service-worker', 'esm'), context)
   startup?.()
   const response = new Promise<unknown>((resolve) => {
     onNativeMessage?.({ version: 1, id: 'list-1', type: 'requests-list', pageUrl: 'http://localhost/app?tab=one#old', url: 'API', order: 'asc' })

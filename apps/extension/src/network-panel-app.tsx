@@ -299,8 +299,11 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
   }, [selectedId])
 
   const rows = snapshot?.rows ?? []
-  const visibleRows = rows.filter((row) => row.url.toLowerCase().includes(urlSearch.toLowerCase()))
-  if (order === 'asc') visibleRows.reverse()
+  const needle = urlSearch.toLowerCase()
+  const visibleRows = rows.filter((row) => row.url.toLowerCase().includes(needle)).sort((left, right) => {
+    const timeDifference = left.startedAt - right.startedAt
+    return timeDifference === 0 ? left.id - right.id : order === 'asc' ? timeDifference : -timeDifference
+  })
   const closeDetails = React.useCallback(() => setSelectedId(null), [])
 
   async function editRecords(edit: NetworkRecordEdit) {

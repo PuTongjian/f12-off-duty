@@ -83,7 +83,7 @@ test('panel searches and sorts requests, deletes from both row controls, and cle
       method: 'GET',
       url: new URL(path, browser.location.href).href,
       pageUrl: browser.location.href,
-      startedAt: urls.length - index,
+      startedAt: index === 0 ? 2 : 1,
       status: 200,
     }))
     let revision = 1
@@ -149,7 +149,7 @@ test('panel searches and sorts requests, deletes from both row controls, and cle
         })
       }
 
-      assert.deepEqual(paths(), urls)
+      assert.deepEqual(paths(), [urls[0], urls[3], urls[2], urls[1]])
       await filter('oRdeRS')
       assert.deepEqual(paths(), ['/api/Orders/second', '/api/Orders/first'])
       await act(async () => findButton('倒序').click())
@@ -157,7 +157,7 @@ test('panel searches and sorts requests, deletes from both row controls, and cle
       await act(async () => findButton('正序').click())
       assert.deepEqual(paths(), ['/api/Orders/second', '/api/Orders/first'])
       await filter('')
-      assert.deepEqual(paths(), urls)
+      assert.deepEqual(paths(), [urls[0], urls[3], urls[2], urls[1]])
 
       const firstRow = container.querySelector('.request-row button.request')
       assert.ok(firstRow)
@@ -166,7 +166,7 @@ test('panel searches and sorts requests, deletes from both row controls, and cle
       assert.equal(contextMenu.defaultPrevented, true)
       await act(async () => findButton('删除请求').click())
       assert.deepEqual(removedIds, [4])
-      assert.deepEqual(paths(), ['/api/Settings', '/api/Orders/first', '/api/Health'])
+      assert.deepEqual(paths(), ['/api/Health', '/api/Orders/first', '/api/Settings'])
 
       const actions = container.querySelector('button.request-actions-button')
       assert.ok(actions instanceof browser.HTMLButtonElement)
@@ -182,14 +182,14 @@ test('panel searches and sorts requests, deletes from both row controls, and cle
       assert.equal(actions.getAttribute('aria-expanded'), 'false')
       await act(async () => actions.click())
       await act(async () => findButton('删除请求').click())
-      assert.deepEqual(removedIds, [4, 3])
-      assert.deepEqual(paths(), ['/api/Orders/first', '/api/Health'])
+      assert.deepEqual(removedIds, [4, 1])
+      assert.deepEqual(paths(), ['/api/Orders/first', '/api/Settings'])
 
       await filter('no-matches')
       assert.deepEqual(paths(), [])
       assert.equal(findButton('清空').disabled, false)
       await act(async () => findButton('清空').click())
-      assert.deepEqual(clearedIds, [2, 1])
+      assert.deepEqual([...clearedIds].sort(), [2, 3])
       assert.equal(findButton('清空').disabled, true)
       await filter('')
       assert.deepEqual(paths(), [])
