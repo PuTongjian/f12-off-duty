@@ -9,13 +9,13 @@ const sourceDir = join(root, 'src')
 
 async function build() {
   const groups = [
-    { format: 'iife', entries: ['network-capture', 'network-rule-sync', 'network-panel'], minify: false },
-    { format: 'esm', entries: ['service-worker', 'options', 'offscreen'], minify: false },
-    { format: 'esm', entries: ['network-panel-app'], minify: true },
+    { format: 'iife', entries: ['network-capture.ts', 'network-rule-sync.ts', 'network-panel.ts'], minify: false },
+    { format: 'esm', entries: ['service-worker.ts', 'offscreen.ts'], minify: false },
+    { format: 'esm', entries: ['network-panel-app.tsx', 'options.tsx'], minify: true },
   ] as const
 
   const bundles = await Promise.all(groups.map(({ format, entries, minify }) => Bun.build({
-    entrypoints: entries.map((name) => join(sourceDir, name + (name === 'network-panel-app' ? '.tsx' : '.ts'))),
+    entrypoints: entries.map((name) => join(sourceDir, name)),
     target: 'browser',
     format,
     minify,
