@@ -1,6 +1,6 @@
 import { readNetworkRules } from './network-rules.ts'
 import { PROTOCOL_VERSION, type HealthRequest, type RequestsListRequest, type RequestSummary } from '@fod/protocol'
-import type { DocumentNetworkRecords, NetworkRecordEdit, NetworkRules, ReadSnapshot, SetRules } from './network-types.ts'
+import type { DocumentNetworkRecords, NetworkRecordEdit, NetworkRules, ReadRequest, ReadSnapshot, SetRules } from './network-types.ts'
 
 type NetworkTarget = chrome.scripting.InjectionTarget & { documentIds: [string] }
 type VueRoot = Element & {
@@ -206,18 +206,31 @@ async function copyText(text: string) {
   if (!result?.ok) throw new Error(result?.error || 'Could not write to the clipboard.')
 }
 
-async function readNetworkSnapshot(target: NetworkTarget, selectedId: number | null, revision: number | null) {
+async function readNetworkSnapshot(target: NetworkTarget, revision: number | null) {
   const [{ result } = {}] = await chrome.scripting.executeScript({
     target,
     world: 'MAIN',
-    func: (id: number | null, revision: number | null) => (
+    func: (revision: number | null) => (
       (globalThis as typeof globalThis & Record<symbol, ReadSnapshot | undefined>)
-        [Symbol.for('copy-source-path-extension.network')]?.(id, revision)
+        [Symbol.for('copy-source-path-extension.network')]?.(revision)
     ),
-    args: [selectedId, revision],
+    args: [revision],
   })
   if (!result) throw new Error('Network capture is unavailable.')
   return result
+}
+
+async function readNetworkRequest(target: NetworkTarget, id: number) {
+  const [{ result } = {}] = await chrome.scripting.executeScript({
+    target,
+    world: 'MAIN',
+    func: (requestId: number) => (
+      (globalThis as typeof globalThis & Record<symbol, ReadRequest | undefined>)
+        [Symbol.for('copy-source-path-extension.network-get')]?.(requestId)
+    ),
+    args: [id],
+  })
+  return result ?? null
 }
 
 async function applyNetworkRules(target: NetworkTarget) {
@@ -258,13 +271,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const target: NetworkTarget = { tabId: sender.tab.id, documentIds: [sender.documentId] }
   let operation: Promise<unknown>
   if (message.type === 'snapshot' &&
-      (message.selectedId === null || Number.isSafeInteger(message.selectedId)) &&
       (message.revision === null || Number.isSafeInteger(message.revision))) {
-    operation = readNetworkSnapshot(target, message.selectedId, message.revision)
+    operation = readNetworkSnapshot(target, message.revision)
   } else if (message.type === 'remove' && Number.isSafeInteger(message.id) && message.id > 0) {
     operation = editNetworkRecords(target, { type: 'remove', id: message.id })
   } else if (message.type === 'clear') {
     operation = editNetworkRecords(target, { type: 'clear' })
+  } else if (message.type === 'get' && Number.isSafeInteger(message.id) && message.id > 0) {
+    operation = readNetworkRequest(target, message.id)
   } else if (message.type === 'copy' && typeof message.text === 'string' &&
              message.text.length <= 2 * 1024 * 1024) {
     operation = copyText(message.text)

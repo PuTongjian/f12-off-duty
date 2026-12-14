@@ -15,6 +15,7 @@ export type RequestRow = {
 }
 
 export type RequestEntry = RequestRow & {
+  headers: Record<string, string>
   request: CapturedBody
   response: CapturedBody
 }
@@ -41,9 +42,10 @@ export type DocumentNetworkRecords = {
 
 export type NetworkSnapshot =
   | { revision: number; rows?: undefined }
-  | { revision: number; rows: RequestRow[]; selected: RequestEntry | null }
+  | { revision: number; rows: RequestRow[] }
 
-export type ReadSnapshot = (id: number | null, revision: number | null) => NetworkSnapshot
+export type ReadSnapshot = (revision: number | null) => NetworkSnapshot
+export type ReadRequest = (id: number) => RequestEntry | null
 export type SetRules = (rules: NetworkRules) => boolean
 
 export type NetworkRecordEdit = { type: 'remove'; id: number } | { type: 'clear' }

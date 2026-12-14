@@ -3,15 +3,44 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { CapturedBody, NetworkRecordEdit, NetworkSnapshot, RequestEntry, RequestOrder, RequestRow } from './network-types.ts'
 
 type PanelMessageResult = { ok: boolean; data?: NetworkSnapshot }
-type PanelMessage = { target: 'network-panel'; type: 'snapshot'; selectedId: number | null; revision: number | null }
+type PanelMessage = { target: 'network-panel'; type: 'snapshot'; revision: number | null }
+type RequestMessage = { target: 'network-panel'; type: 'get'; id: number }
 
 declare global {
   var fodNetworkRules: { readonly ready: Promise<boolean>; sync: () => Promise<boolean> }
 }
 
-function sendSnapshot(selectedId: number | null, revision: number | null) {
-  const message: PanelMessage = { target: 'network-panel', type: 'snapshot', selectedId, revision }
+function sendSnapshot(revision: number | null) {
+  const message: PanelMessage = { target: 'network-panel', type: 'snapshot', revision }
   return chrome.runtime.sendMessage(message) as Promise<PanelMessageResult>
+}
+
+function sendRequest(id: number) {
+  const message: RequestMessage = { target: 'network-panel', type: 'get', id }
+  return chrome.runtime.sendMessage(message) as Promise<{ ok: boolean; data?: RequestEntry | null }>
+}
+
+function jsonOrText(body: CapturedBody): unknown {
+  if (typeof body !== 'object' || body.truncated) return undefined
+  try {
+    return JSON.parse(body.text)
+  } catch {
+    return body.text
+  }
+}
+
+function decodedResponse(body: CapturedBody) {
+  const response = jsonOrText(body)
+  if (response !== null && typeof response === 'object' && 'data' in response && Object.hasOwn(response, 'data')) {
+    return response.data
+  }
+  return typeof body === 'object' ? body.text : undefined
+}
+
+function responseCopyValue(body: CapturedBody): string | undefined {
+  const value = decodedResponse(body)
+  if (value === undefined) return undefined
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 2)
 }
 
 export function RequestList({
@@ -19,11 +48,13 @@ export function RequestList({
   selectedId,
   onSelect,
   onRemove,
+  onCopyRequest,
 }: {
   rows: RequestRow[]
   selectedId: number | null
   onSelect: (row: RequestRow) => void
   onRemove: (id: number) => void
+  onCopyRequest: (row: RequestRow) => void
 }) {
   const [openId, setOpenId] = React.useState<number | null>(null)
 
@@ -35,7 +66,7 @@ export function RequestList({
     <ul className="requests" aria-label="最近请求">
       {rows.map((row) => (
         <li
-          className="request-row"
+          className="request-row request-item"
           key={row.id}
           onContextMenu={(event) => {
             event.preventDefault()
@@ -90,6 +121,12 @@ export function RequestList({
             <div className="request-actions">
               <button className="toolbar-button" type="button" autoFocus onClick={() => {
                 setOpenId(null)
+                onCopyRequest(row)
+              }}>
+                复制请求体
+              </button>
+              <button className="toolbar-button" type="button" onClick={() => {
+                setOpenId(null)
                 onRemove(row.id)
               }}>
                 删除请求
@@ -122,21 +159,76 @@ function BodySection({ title, body }: { title: string; body: CapturedBody }) {
   )
 }
 
-function RequestDetails({ entry }: { entry: RequestEntry }) {
+export function RequestDetails({ entry, onClose, onCopy, feedback }: {
+  entry: RequestEntry
+  onClose: () => void
+  onCopy: (text: string | undefined) => void
+  feedback: string
+}) {
+  const dialog = React.useRef<HTMLDivElement>(null)
+  const restoreFocus = React.useRef<HTMLElement | null>(null)
+
+  React.useEffect(() => {
+    restoreFocus.current = document.activeElement as HTMLElement | null
+    dialog.current?.focus()
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      restoreFocus.current?.focus()
+    }
+  }, [onClose])
+
+  const requestText = typeof entry.request === 'object' ? entry.request.text : undefined
+  const responseText = typeof entry.response === 'object' ? entry.response.text : undefined
+  const requestCanCopyTogether = entry.request === 'none' || (typeof entry.request === 'object' && !entry.request.truncated)
+  const responseCanCopyTogether = entry.response === 'none' || (typeof entry.response === 'object' && !entry.response.truncated)
+
   return (
-    <section className="detail" aria-label="请求详情">
-      <h2>{entry.method} / {entry.status ?? '等待中'}</h2>
-      <p className="detail-url">{entry.url}</p>
-      <p className="page-url detail-page-url">页面 {entry.pageUrl}</p>
-      <BodySection title="请求体" body={entry.request} />
-      <BodySection title="响应体" body={entry.response} />
-    </section>
+    <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section ref={dialog} className="detail-dialog" role="dialog" aria-modal="true" aria-label="请求详情" tabIndex={-1}>
+        <header className="dialog-heading">
+          <div>
+            <h2>{entry.method} / {entry.status ?? '等待中'}</h2>
+            <p className="detail-url">{entry.url}</p>
+            <p className="page-url detail-page-url">页面 {entry.pageUrl}</p>
+          </div>
+          <button className="toolbar-button" type="button" onClick={onClose}>关闭</button>
+        </header>
+        <div className="dialog-content">
+          <section className="payload">
+            <h3>请求头（应用设置）</h3>
+            <pre className="body">{Object.keys(entry.headers).length ? JSON.stringify(entry.headers, null, 2) : '无请求头'}</pre>
+          </section>
+          <BodySection title="请求体" body={entry.request} />
+          <BodySection title="响应体" body={entry.response} />
+        </div>
+        <footer className="detail-actions">
+          <span className="feedback" role="status">{feedback}</span>
+          <button className="toolbar-button" type="button" disabled={requestText === undefined} onClick={() => onCopy(requestText)}>复制请求体</button>
+          <button className="toolbar-button" type="button" disabled={responseText === undefined} onClick={() => onCopy(responseText)}>复制响应体</button>
+          <button className="toolbar-button" type="button" disabled={responseText === undefined} onClick={() => onCopy(responseCopyValue(entry.response))}>复制响应 data</button>
+          <button className="toolbar-button" type="button"
+            disabled={!requestCanCopyTogether || !responseCanCopyTogether || (entry.request === 'none' && entry.response === 'none')}
+            onClick={() => onCopy(JSON.stringify({
+              requestBody: entry.request === 'none' ? null : jsonOrText(entry.request),
+              responseData: decodedResponse(entry.response),
+            }, null, 2))}>复制两者</button>
+        </footer>
+      </section>
+    </div>
   )
 }
 
 function NetworkPanel({ onClose }: { onClose: () => void }) {
   const [snapshot, setSnapshot] = React.useState<Extract<NetworkSnapshot, { rows: RequestRow[] }> | null>(null)
   const [selectedId, setSelectedId] = React.useState<number | null>(null)
+  const [selected, setSelected] = React.useState<RequestEntry | null>(null)
   const [failure, setFailure] = React.useState(false)
   const [feedback, setFeedback] = React.useState('')
   const [urlSearch, setUrlSearch] = React.useState('')
@@ -144,35 +236,27 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
   const [editError, setEditError] = React.useState('')
   const [refreshKey, refreshAfterEdit] = React.useReducer((key: number) => key + 1, 0)
   const search = React.useRef<HTMLInputElement>(null)
-  const cached = React.useRef<{ selectedId: number | null; revision: number | null }>({
-    selectedId: null,
-    revision: null,
-  })
+  const revision = React.useRef<number | null>(null)
 
   React.useEffect(() => {
     let active = true
     let timer = 0
 
     async function refresh() {
-      const previous = cached.current
       try {
         if (!(await fodNetworkRules.ready) && !(await fodNetworkRules.sync())) throw new Error()
-        if (!active || cached.current !== previous) return
-        const result = await sendSnapshot(selectedId, previous.selectedId === selectedId ? previous.revision : null)
-        // A completed edit replaces the cache so an older read cannot overwrite its refresh.
-        if (!active || cached.current !== previous) return
+        const result = await sendSnapshot(revision.current)
+        if (!active) return
         if (!result.ok) throw new Error()
         const next = result.data
         if (next?.rows) {
-          cached.current = { selectedId, revision: next.revision }
+          revision.current = next.revision
           setSnapshot(next)
-          setSelectedId((current) => next.rows?.some((row) => row.id === current)
-            ? current
-            : next.selected?.id ?? next.rows?.[0]?.id ?? null)
+          setSelectedId((current) => current !== null && !next.rows?.some((row) => row.id === current) ? null : current)
         }
         setFailure(false)
       } catch {
-        if (active && cached.current === previous) {
+        if (active) {
           setFailure(true)
           setFeedback('暂时无法读取请求。请刷新页面后重试。')
         }
@@ -186,32 +270,48 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
       active = false
       window.clearTimeout(timer)
     }
-  }, [selectedId, refreshKey])
+  }, [refreshKey])
+
+  React.useEffect(() => {
+    if (selectedId === null) {
+      setSelected(null)
+      return
+    }
+    const requestId = selectedId
+    let active = true
+    let timer = 0
+    async function refreshSelected() {
+      try {
+        const result = await sendRequest(requestId)
+        if (active && result.ok) setSelected(result.data ?? null)
+      } catch {
+        if (active) setSelected(null)
+      } finally {
+        if (active) timer = window.setTimeout(refreshSelected, 500)
+      }
+    }
+    setSelected(null)
+    void refreshSelected()
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [selectedId])
 
   const rows = snapshot?.rows ?? []
-  const needle = urlSearch.toLowerCase()
-  const visibleRows = rows.filter((row) => row.url.toLowerCase().includes(needle))
+  const visibleRows = rows.filter((row) => row.url.toLowerCase().includes(urlSearch.toLowerCase()))
   if (order === 'asc') visibleRows.reverse()
-  const selected = snapshot?.selected && snapshot.selected.id === selectedId ? snapshot.selected : null
+  const closeDetails = React.useCallback(() => setSelectedId(null), [])
 
   async function editRecords(edit: NetworkRecordEdit) {
     setEditError('')
     try {
       const result = await chrome.runtime.sendMessage({ target: 'network-panel', ...edit })
       if (!result?.ok) throw new Error()
-      cached.current = { selectedId: null, revision: null }
+      revision.current = null
       refreshAfterEdit()
     } catch {
       setEditError(edit.type === 'clear' ? '清空失败，请重试。' : '删除失败，请重试。')
-    }
-  }
-
-  function jsonOrText(body: CapturedBody): unknown {
-    if (typeof body !== 'object' || body.truncated) return undefined
-    try {
-      return JSON.parse(body.text)
-    } catch {
-      return body.text
     }
   }
 
@@ -234,18 +334,16 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
     }
   }
 
-  function decodedResponse(body: CapturedBody) {
-    const response = jsonOrText(body)
-    if (response !== null && typeof response === 'object' && 'data' in response && Object.hasOwn(response, 'data')) {
-      return response.data
-    }
-    return typeof body === 'object' ? body.text : undefined
-  }
-
-  function responseCopyValue(body: CapturedBody): string | undefined {
-    const value = decodedResponse(body)
-    if (value === undefined) return undefined
-    return typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+  function copyRequestBody(row: RequestRow) {
+    void (async () => {
+      try {
+        const result = await sendRequest(row.id)
+        if (result.ok && typeof result.data?.request === 'object') await copy(result.data.request.text)
+        else setFeedback('请求体不可用')
+      } catch {
+        setFeedback('复制失败，请重试')
+      }
+    })()
   }
 
   return (
@@ -253,6 +351,7 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
       <header className="heading">
         <h1>网络请求</h1>
         <span className="count">{rows.length} / 50</span>
+        <span className="feedback" role="status">{feedback}</span>
         <button className="toolbar-button" type="button" onClick={() => void openRules()}>规则设置</button>
         <button className="toolbar-button close" type="button" onClick={onClose}>关闭</button>
       </header>
@@ -293,47 +392,17 @@ function NetworkPanel({ onClose }: { onClose: () => void }) {
           <RequestList
             rows={visibleRows}
             selectedId={selectedId}
-            onSelect={(row) => {
-              setSelectedId(row.id)
-              setFeedback('')
-            }}
             onRemove={(id) => {
               search.current?.focus()
               void editRecords({ type: 'remove', id })
             }}
+            onCopyRequest={copyRequestBody}
+            onSelect={(row) => {
+              setSelectedId(row.id)
+              setFeedback('')
+            }}
           />
-          {selected ? (
-            <div className="detail-pane">
-              <RequestDetails entry={selected} />
-              <div className="detail-actions">
-                <span className="feedback" role="status">{feedback}</span>
-                <button className="toolbar-button" type="button" disabled={typeof selected.request !== 'object'}
-                  onClick={() => void copy(typeof selected.request === 'object' ? selected.request.text : undefined)}>
-                  复制请求体
-                </button>
-                <button className="toolbar-button" type="button" disabled={responseCopyValue(selected.response) === undefined}
-                  onClick={() => void copy(responseCopyValue(selected.response))}>
-                  复制响应 data
-                </button>
-                <button
-                  className="toolbar-button"
-                  type="button"
-                  disabled={
-                    !(selected.request === 'none' || (typeof selected.request === 'object' && !selected.request.truncated)) ||
-                    !(selected.response === 'none' || (typeof selected.response === 'object' && !selected.response.truncated)) ||
-                    (selected.request === 'none' && selected.response === 'none')
-                  }
-                  onClick={() => {
-                    const responseData = decodedResponse(selected.response)
-                    const requestBody = selected.request === 'none' ? null : jsonOrText(selected.request)
-                    void copy(JSON.stringify({ requestBody, responseData }, null, 2))
-                  }}
-                >
-                  复制两者
-                </button>
-              </div>
-            </div>
-          ) : <div className="detail-pane"><p className="empty">正在读取请求…</p></div>}
+          {selectedId !== null && selected && <RequestDetails entry={selected} onClose={closeDetails} onCopy={(text) => void copy(text)} feedback={feedback} />}
         </div>
       )}
     </section>

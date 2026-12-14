@@ -56,7 +56,7 @@ test('capture keeps 50 starts, their initiating page URLs and request order', as
   await setImmediate()
 
   const result = snapshot()
-  assert.ok(result.rows && result.selected)
+  assert.ok(result.rows)
   assert.equal(result.rows.length, 50)
   assert.equal(result.rows.at(-1)?.url, 'http://localhost:8086/slow')
   assert.equal(result.rows[0]?.url, 'http://localhost:8086/final')
@@ -68,10 +68,14 @@ test('capture keeps 50 starts, their initiating page URLs and request order', as
   )
   assert.equal(result.rows[0]?.startedAt, 1_049)
   assert.equal(result.rows.at(-1)?.startedAt, 1_000)
-  assert.ok(typeof result.selected.request === 'object' && typeof result.selected.response === 'object')
-  assert.equal(result.selected.request.text, '{"name":"首屏"}')
-  assert.equal(result.selected.response.truncated, true)
-  assert.equal(result.selected.response.text, '界'.repeat(43_690))
+  const selected = runInContext(
+    "globalThis[Symbol.for('copy-source-path-extension.network-get')](50)", context,
+  )
+  assert.ok(selected)
+  assert.ok(typeof selected.request === 'object' && typeof selected.response === 'object')
+  assert.equal(selected.request.text, '{"name":"首屏"}')
+  assert.equal(selected.response.truncated, true)
+  assert.equal(selected.response.text, '界'.repeat(43_690))
 })
 
 test('document record queries order tied starts by ID and match only the request URL case-insensitively', async () => {
@@ -163,3 +167,110 @@ test('removal and document-wide clearing discard late responses and preserve inc
 function readDocumentRecords(context: ReturnType<typeof createContext>): DocumentNetworkRecords {
   return runInContext("globalThis[Symbol.for('copy-source-path-extension.network-records')]", context)
 }
+
+test('get returns full entries with Fetch headers from init and Request', async () => {
+  const context = createContext({
+    document: { baseURI: 'http://localhost:8086/' },
+    location: { href: 'http://localhost:8086/' },
+    fetch: () => Promise.resolve(new Response(null, { status: 204 })),
+    XMLHttpRequest: class {},
+    Headers,
+    Request,
+    TextDecoder,
+    TextEncoder,
+    URL,
+    structuredClone,
+  })
+  runInContext(await bundle('network-capture', 'iife'), context)
+
+  context.fetch('/init', { headers: { 'X-Trace': 'from-init' } })
+  context.fetch(new Request('http://localhost:8086/request', {
+    headers: { 'X-Trace': 'from-request' },
+  }))
+  await setImmediate()
+
+  const get = (id: number) => runInContext(
+    `globalThis[Symbol.for('copy-source-path-extension.network-get')](${id})`, context,
+  )
+  assert.deepEqual({ ...get(1).headers }, { 'x-trace': 'from-init' })
+  assert.deepEqual({ ...get(2).headers }, { 'x-trace': 'from-request' })
+  assert.equal(get(3), null)
+})
+
+test('XHR headers are recorded per request and reset by open', async () => {
+  class FakeXMLHttpRequest {
+    static OPENED = 1
+    readyState = 0
+    sentHeaders: Array<[string, string]> = []
+    open(_method: string, _url: string) { this.readyState = 1 }
+    setRequestHeader(name: string, value: string) { this.sentHeaders.push([name, value]) }
+    send(_body?: string | null) {}
+    addEventListener() {}
+    removeEventListener() {}
+  }
+  const context = createContext({
+    document: { baseURI: 'http://localhost:8086/' },
+    location: { href: 'http://localhost:8086/' },
+    fetch: () => Promise.resolve(new Response(null, { status: 204 })),
+    XMLHttpRequest: FakeXMLHttpRequest,
+    Headers,
+    Request,
+    TextDecoder,
+    TextEncoder,
+    URL,
+    structuredClone,
+  })
+  runInContext(await bundle('network-capture', 'iife'), context)
+  const xhr = new FakeXMLHttpRequest()
+  xhr.open('POST', '/first')
+  xhr.setRequestHeader('X-Trace', 'first')
+  xhr.send('one')
+  xhr.open('POST', '/second')
+  xhr.setRequestHeader('X-Trace', 'second')
+  xhr.send('two')
+
+  const get = (id: number) => runInContext(
+    `globalThis[Symbol.for('copy-source-path-extension.network-get')](${id})`, context,
+  )
+  assert.deepEqual({ ...get(1).headers }, { 'x-trace': 'first' })
+  assert.deepEqual({ ...get(2).headers }, { 'x-trace': 'second' })
+})
+
+test('get exposes pending, no-body, unavailable and unsupported body states', async () => {
+  let resolvePending!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { resolvePending = resolve })
+  const context = createContext({
+    document: { baseURI: 'http://localhost:8086/' },
+    location: { href: 'http://localhost:8086/' },
+    fetch: (url: string) => {
+      if (url.endsWith('/pending')) return pending
+      if (url.endsWith('/fail')) return Promise.reject(new Error('offline'))
+      if (url.endsWith('/unsupported')) return Promise.resolve(new Response('x', { headers: { 'content-type': 'image/png' } }))
+      return Promise.resolve(new Response(null, { status: 204 }))
+    },
+    XMLHttpRequest: class {},
+    Headers,
+    Request,
+    TextDecoder,
+    TextEncoder,
+    URL,
+    structuredClone,
+  })
+  runInContext(await bundle('network-capture', 'iife'), context)
+
+  context.fetch('/pending')
+  context.fetch('/none')
+  context.fetch('/unsupported')
+  await context.fetch('/fail').catch(() => {})
+  await setImmediate()
+
+  const get = (id: number) => runInContext(
+    `globalThis[Symbol.for('copy-source-path-extension.network-get')](${id})`, context,
+  )
+  assert.equal(get(1).response, 'pending')
+  assert.equal(get(1).request, 'none')
+  assert.equal(get(2).response, 'none')
+  assert.equal(get(3).response, 'unsupported')
+  assert.equal(get(4).response, 'unavailable')
+  resolvePending(new Response('done'))
+})

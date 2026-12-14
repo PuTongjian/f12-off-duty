@@ -42,14 +42,13 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
   }
   Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-records'), { value: records })
 
-  const snapshot: ReadSnapshot = (selectedId, knownRevision) => {
-    const result = records.list({ order: 'desc', knownRevision: knownRevision ?? undefined })
-    if (!result.rows) return result
-    const selected = selectedId === null ? undefined : entries.get(selectedId)
-    const first = result.rows[0]
-    return { ...result, selected: clone(selected ?? (first ? entries.get(first.id) : undefined) ?? null) }
+  const snapshot: ReadSnapshot = (knownRevision) => {
+    return records.list({ order: 'desc', knownRevision: knownRevision ?? undefined })
   }
   Object.defineProperty(globalThis, snapshotKey, { value: snapshot })
+  Object.defineProperty(globalThis, Symbol.for('copy-source-path-extension.network-get'), {
+    value: (id: number) => clone(entries.get(id) ?? null),
+  })
 
   function matches(rule: string, url: URL) {
     const value = rule.startsWith('/') ? url.pathname : url.href
@@ -78,7 +77,7 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
     },
   })
 
-  function start(kind: RequestEntry['kind'], method: string, url: URL) {
+  function start(kind: RequestEntry['kind'], method: string, url: URL, headers: Record<string, string> = {}) {
     if (!shouldCapture(url)) return
     const id = ++nextId
     entries.set(id, {
@@ -89,6 +88,7 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
       pageUrl: location.href,
       startedAt: Date.now(),
       status: null,
+      headers,
       request: 'pending',
       response: 'pending',
     })
@@ -198,7 +198,8 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
       const request = isRequest ? input : null
       const method = String(init?.method ?? request?.method ?? 'GET').toUpperCase()
       const url = new URL(isRequest ? input.url : input, document.baseURI)
-      id = start('fetch', method, url)
+      const headers = Object.fromEntries(new Headers(init?.headers ?? request?.headers).entries())
+      id = start('fetch', method, url, headers)
       const requestId = id
       if (requestId !== undefined) recordBody(requestId, 'request', () => readFetchRequest(request, init, method, requestId))
     } catch {
@@ -223,10 +224,16 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
     return result
   }
 
-  const xhrRequests = new WeakMap<XMLHttpRequest, { method: string; url: URL; cancel?: (() => void) | null }>()
+  const xhrRequests = new WeakMap<XMLHttpRequest, {
+    method: string
+    url: URL
+    headers: Array<[string, string]>
+    cancel?: (() => void) | null
+  }>()
   const xhr = XMLHttpRequest.prototype
   const originalOpen = xhr.open
   const originalSend = xhr.send
+  const originalSetRequestHeader = xhr.setRequestHeader
 
   xhr.open = function open(this: XMLHttpRequest, method: string, url: string | URL) {
     Reflect.apply(originalOpen, this, arguments)
@@ -235,10 +242,18 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
       xhrRequests.set(this, {
         method: String(method).toUpperCase(),
         url: new URL(url, document.baseURI),
+        headers: [],
       })
     } catch {
       xhrRequests.delete(this)
     }
+  }
+
+  xhr.setRequestHeader = function setRequestHeader(this: XMLHttpRequest, name: string, value: string) {
+    const result = Reflect.apply(originalSetRequestHeader, this, arguments)
+    const request = xhrRequests.get(this)
+    if (request) request.headers.push([String(name).toLowerCase(), String(value)])
+    return result
   }
 
   xhr.send = function send(this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
@@ -248,7 +263,11 @@ import type { CapturedBody, DocumentNetworkRecords, NetworkRules, RequestEntry, 
     }
 
     const { method, url } = request
-    const id = start('xhr', method, url)
+    const headers: Record<string, string> = {}
+    for (const [name, value] of request.headers) {
+      headers[name] = headers[name] ? `${headers[name]}, ${value}` : value
+    }
+    const id = start('xhr', method, url, headers)
     if (id === undefined) return Reflect.apply(originalSend, this, arguments)
     recordBody(id, 'request', () => (
       method === 'GET' || method === 'HEAD' ? 'none' : readRequestValue(body, id)
